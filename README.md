@@ -24,7 +24,7 @@ features and right-censored churn labels. A full rebuild and a one-day increment
 Rscript scripts/run_full_rebuild.R    # simulator data by default: ~8 months, 5000 players
 Rscript scripts/run_daily.R           # every morning: processes yesterday
 Rscript scripts/run_reconcile.R       # monthly: full path vs incremental on a 5 % sample
-Rscript scripts/run_tests.R           # 306 expectations (~15 min)
+Rscript scripts/run_tests.R           # 319 expectations (~17 min)
 quarto render docs/                   # the documentation website
 ```
 
@@ -42,7 +42,7 @@ Point it at SQL Server by filling `source.mssql` in the config (see the runbook)
 | `sql/` | every non-trivial query, with named CTEs and comments; `sql/families/` = one file per feature family |
 | `scripts/` | `run_full_rebuild.R`, `run_daily.R`, `run_reconcile.R`, `run_tests.R` |
 | `tests/testthat/` | the suite, including full-rebuild == incremental over a simulated year |
-| `docs/` | the Quarto site (start at `01_bronze.qmd`); `00_architecture_plan.qmd` is the design |
+| `docs/` | the Quarto site — start at `index.qmd`; `00_architecture_plan.qmd` is the original design |
 | `data/` (git-ignored) | the lake: `lake/{bronze,silver,gold}`, `_meta/` (batch log, run log, reconcile diffs, feature catalog) |
 | `.claude/skills/` | task guides: add a feature, add a silver column, onboard a source, operate, implement a step |
 | `progress.md` | what was built when, and **every deviation from the plan with its reason** |
@@ -70,6 +70,6 @@ After any of these, run the tests, and run a full rebuild when the change affect
 ## Status
 
 Phase 2 complete: steps 1–12 of the plan. 319 tests green (13 files, ≈ 17 min) and the documentation
-site renders (8 pages). The SQL Server connector is tested statically and over real ODBC (through the
+site renders (10 pages). The SQL Server connector is tested statically and over real ODBC (through the
 DuckDB ODBC driver); it has not yet run against a live SQL Server — the runbook has that smoke test.
 `progress.md` records every deviation from the plan and why.
