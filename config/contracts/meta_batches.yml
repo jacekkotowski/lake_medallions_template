@@ -1,0 +1,13 @@
+dataset: meta_batches
+# data/_meta/batches.parquet — bronze batch log, append-only (plan §3.2). One row per batch.
+key: [batch_id]
+columns:
+  batch_id:    {type: VARCHAR, nullable: false}      # bronze_<date>_<runid>
+  hazard_date: {type: DATE, nullable: false}
+  source:      {type: VARCHAR, nullable: false, allowed: [mssql, simulator]}
+  rows:        {type: BIGINT, nullable: true, min: 0}
+  status:      {type: VARCHAR, nullable: false, allowed: [ok, failed]}
+  forced:      {type: BOOLEAN, nullable: false}
+  ingest_ts:   {type: TIMESTAMP, nullable: false}
+  message:     {type: VARCHAR, nullable: true}
+order_by: [ingest_ts, batch_id]

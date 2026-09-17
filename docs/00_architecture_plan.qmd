@@ -1,0 +1,487 @@
+---
+title: "RD_lake_medallions — Architecture Plan"
+subtitle: "Behavioral feature pipeline: MSSQL → Bronze → Silver → Gold, locally, on DuckDB + Arrow/Parquet"
+author: "Jacek Kotowski (design) · Claude Fable 5.1 (planning pass)"
+date: 2026-09-16
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-fold: false
+    embed-resources: true
+---
+
+::: {.callout-important title="Who this document is for"}
+This is the **definitive plan** handed to the implementing model (Claude Sonnet, Phase 2).
+Every open question from the brief is resolved here. Where the plan diverges from the numbers
+in the brief (7/30/quarter rescan tiers, 1/3/7 lags) it says so and gives the reason.
+The implementer does not decide architecture; it implements this document and reports
+back through `progress.md` when an instruction cannot be executed as written.
+:::
+
+# Decisions at a glance
+
+| # | Question in the brief | Decision |
+|---|---|---|
+| D1 | Layer set | Bronze (hourly, append-only) → Silver (daily conformed + VIP SCD2) → Gold (three datasets: `features_backward`, `features_forward`, `player_state`) |
+| D2 | Engine | DuckDB is the only compute engine. duckplyr for scans/filters/aggregations; **raw SQL** for anything with `RANGE BETWEEN INTERVAL`, `QUALIFY`, ASOF, SCD2 interval building. All lake writes via DuckDB `COPY TO` (never `arrow::write_dataset`) so Parquet bloom filters and row-group sort are under our control |
+| D3 | Incremental scope | **Two axes, applied per gold dataset**: `features_backward` = write 1 day, read `touched players × [D-1-W_MAX, D-1]`; `features_forward` = rewrite the open window `[D-1-90, D-1]` for **all** players (date axis only); `player_state` = full rewrite of a 1-row-per-player table. The 7 / 30 / quarter tiers in the brief are **replaced** (§4.3) |
+| D4 | Non-windowed features (LTV, visit sequence, expanding averages, days-since-event) | Carried in `player_state` as inclusive running totals; the daily row is `state + delta`. Full rebuild computes them with unbounded windows. Both paths are contract-tested to be equal |
+| D5 | Churn labels & forward-looking sums | Isolated in `features_forward`, rewritten daily for the last 91 days; a row becomes *final* once its 90-day horizon has elapsed and is never touched again |
+| D6 | Quarterly pass | **Not** a full rebuild. A **monthly sample reconciliation**: full-rebuild code path on a 5 % player sample (hash bucket) over the last 120 days, diffed against incremental output. Any diff > 0 rows ⇒ alert and trigger full rebuild |
+| D7 | Bloom filters | Written on `int_global_id_gosc` in silver and gold files (DuckDB writes them by default for dictionary-encodable columns; we enforce by sorting files by player id, row-group size 122 880). **Not** relied on in bronze (bronze is scanned by whole day, no player selectivity) |
+| D8 | Parallelism | R-level parallelism only for the source→bronze ingest during full rebuild (I/O bound, month-level, 4 workers). No R-level parallelism in silver/gold compute — DuckDB is already multithreaded. Memory-bound full rebuilds are chunked **sequentially** by player hash bucket |
+| D9 | Lag semantics | Default `lag_kind = "calendar"` (value on hazard_date − k, 0 when inactive). `lag_kind = "visit"` (k-th previous active day) supported but computed within `W_MAX`, NA when unreachable. Horizons stay `1, 3, 7` — validated, see §7.5 |
+| D10 | Moving-average denominator | Calendar mean with tenure-capped denominator: `sum_W_before / LEAST(W, days_since_first_visit)`; NA when denominator is 0. An `rolling_avg_active` family (sum ÷ active days in window) is available separately |
+| D11 | Dedup rule | Silver dedupes bronze at (`int_global_id_gosc`, `hazard_ts`) keeping the row with the latest `_ingest_ts`. Bronze is never deleted or edited |
+| D12 | Source | One interface `source_fetch_hourly(date_from, date_to)`, two implementations (`mssql`, `simulator`) chosen in `config/pipeline_config.yml`. Simulator is deterministic per (player, hour) via `hash()`, not `random()` |
+| D13 | Not a package | Plain RStudio project, `R/` files sourced by `R/00_setup.R`; `renv` for lockfile only |
+
+# Scope and non-goals
+
+**In scope:** one fact stream (hourly gameplay facts at player × hazard-hour grain), one dimension-like attribute carried on the fact (`status_vip`), daily behavioral features at player × hazard-date grain, churn labels at 30/60/90 days, full rebuild and once-per-morning incremental run, synthetic source, reconciliation, documentation, tests.
+
+**Explicitly out of scope for Phase 2:** intra-day batches, partial days, late-arriving corrections to closed days (handled only by full rebuild), multi-source joins, model training, orchestration scheduler (a plain `Rscript scripts/run_daily.R` invoked by Task Scheduler / cron is enough).
+
+**Assumption that simplifies everything:** the daily run at date `D` processes `hazard_date = D − 1`, which is fully closed. Nothing in bronze for any date < D−1 ever changes during normal operation.
+
+# Layer design
+
+## Lake layout
+
+All paths are relative to the project root and configured in `config/pipeline_config.yml`.
+
+```
+data/lake/
+  bronze/fact_hourly/year=YYYY/month=M/batch_<YYYYMMDD>_<runid>.parquet
+  silver/player_day/year=YYYY/month=M/day_<YYYY-MM-DD>_<runid>.parquet
+  silver/vip_status_scd2/vip_status_scd2.parquet               # small, rewritten fully
+  gold/features_backward/year=YYYY/month=M/day_<YYYY-MM-DD>_<runid>.parquet
+  gold/features_forward/year=YYYY/month=M/day_<YYYY-MM-DD>_<runid>.parquet
+  gold/player_state/player_state.parquet                        # 1 row per player, rewritten fully
+data/_meta/
+  batches.parquet        # bronze batch log (append-only)
+  runs.parquet           # pipeline run log (append-only)
+  feature_catalog.parquet# rendered from config/feature_spec.csv on every run
+```
+
+Rules:
+
+1. Hive partitioning is `year`/`month` of `hazard_date` everywhere. No `day=` partition level: it would create ~30× more directories with tiny files for no pruning benefit that Parquet min/max statistics don't already give.
+2. **One file per (hazard_date, run)** in every partitioned dataset. The filename encodes the day. This is what makes day-scoped rewrites possible without touching neighbouring days: a rewrite = delete files whose name matches the day, then write a new one. Implement in `R/utils_lake.R::lake_write_days()` (delete-matching-filenames → `COPY TO`).
+3. `runid` = `format(Sys.time(), "%Y%m%d%H%M%S")`. Two files for the same day can coexist only in **bronze** (append-only, dedup downstream). In silver/gold `lake_write_days()` guarantees exactly one file per day.
+4. Every DuckDB write uses: `FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 122880`, and the frame is `ORDER BY int_global_id_gosc, hazard_date` before writing (§5.3).
+
+## Bronze — raw hourly facts
+
+* Grain: `int_global_id_gosc × hazard_ts` where `hazard_ts = doba_hazardowa + godzina24 hours` (a proper timestamp; see contract).
+* Columns: exactly what MSSQL delivers (`config/contracts/bronze_fact_hourly.yml`) plus three technical columns `_ingest_ts`, `_batch_id`, `_source`.
+* Append-only. Never updated, never deduplicated. Re-ingesting a day (`force = TRUE`) appends a second batch; the batch log records both.
+* The only layer that talks to the source. MSSQL is hit once per batch with a parameterized query for exactly one hazard date (incremental) or one month (full rebuild).
+* Idempotency: `bronze_ingest_day(date)` first checks `data/_meta/batches.parquet`; if a `status = "ok"` batch exists for that date and `force = FALSE`, it returns without querying the source.
+
+## Silver — conformed daily facts and VIP status intervals
+
+Six responsibilities, kept as separate, inspectable steps inside `R/04_silver_build.R` (each is a named CTE in `sql/silver_player_day.sql`):
+
+| Step | What | Where |
+|---|---|---|
+| 1 Cleaning | `TRY_CAST` to contract types, negative counts → NULL, `net_result_amt` recomputed as `win_amt − bet_amt` if NULL | CTE `cleaned` |
+| 2 Conformance | `hazard_date`, `hour_of_day`, VIP sort-order remap (`status_vip_sorter`), `flag_*_hour` columns from thresholds in config | CTE `conformed` |
+| 3 Deduplication | `QUALIFY row_number() OVER (PARTITION BY int_global_id_gosc, hazard_ts ORDER BY _ingest_ts DESC) = 1` | CTE `deduped` |
+| 4 Daily aggregation | the `summarise()` block of the reference `.qmd` (sums, hour counts, EOD status via `max(sorter)`, `max_hourly_bet`) plus the day-level ratios | CTE `player_day` |
+| 5 SCD2 | `silver/vip_status_scd2`: one interval per (player, status_vip_eod run), `valid_from`, `valid_to` (NULL = open) | `sql/silver_vip_scd2.sql` |
+| 6 Incremental refresh | scope = `hazard_date` in the requested day set; write via `lake_write_days()` | `R/04_silver_build.R` |
+
+`silver/player_day` columns = every column the reference `.qmd` produces **up to and including the day-level ratios** (`bet_amt_day` … `net_to_bet_ratio_day`, `flag_any_activity_day`, `long_session`, `status_vip_eod`, `pierwszy_holding_eod`). Nothing that looks across days lives in silver.
+
+Contract tests run after every silver write (§9).
+
+## Gold — the behavioral feature layer
+
+Gold is split into three datasets because they have three different **rewrite cadences**. This split is the core of the incremental design.
+
+| Dataset | Row = | Content | Rewrite cadence | Read scope on a daily run |
+|---|---|---|---|---|
+| `gold/features_backward` | player × hazard_date (active days only) | all silver columns + every feature whose value depends only on data ≤ hazard_date: lifecycle counters, days-since-event, LTV, rolling **before** sums/avgs, lags, frequency/recency, VIP trajectory flags | **write once** (day D−1 only) | silver: touched players × `[D-1-W_MAX, D-1]`; `player_state` |
+| `gold/features_forward` | player × hazard_date | `next_visit_date`, `days_to_next_visit`, `*_30d_after`, `label_{30,60,90}d_observed`, `churn_{30,60,90}d`, `label_final_flag` | **rolling rewrite** of `[D-1-90, D-1]` every day | silver: all players × `[D-1-90, D-1]` |
+| `gold/player_state` | player (all players ever seen) | inclusive running totals and last-event dates needed to extend non-windowed features by one day | **full rewrite** every day | itself + silver day D−1 |
+
+A modelling frame is `features_backward LEFT JOIN features_forward USING (int_global_id_gosc, hazard_date)`. A view `gold_player_day_features` is defined in `sql/gold_views.sql` for consumers.
+
+## Column contracts
+
+Contracts live as YAML in `config/contracts/` and are enforced by `R/08_quality_checks.R` (`contract_check(tbl, contract)`): column presence, DuckDB type, nullability, key uniqueness, allowed range. The implementer fills the YAML from the tables below.
+
+### Bronze `fact_hourly`
+
+| column | type | notes |
+|---|---|---|
+| `int_global_id_gosc` | BIGINT | player key, not null |
+| `id_rg_gosc` | BIGINT | secondary id, nullable |
+| `doba_hazardowa` | DATE | hazard day (gaming day, not calendar day) |
+| `godzina24` | SMALLINT | 0–23 |
+| `hazard_ts` | TIMESTAMP | derived in the source query: `DATEADD(hour, godzina24, doba_hazardowa)`; unique with player |
+| `bet_cnt`, `win_cnt` | INTEGER | ≥ 0 |
+| `bet_amt`, `win_amt`, `drop_amt`, `net_result_amt` | DOUBLE | amounts |
+| `status_vip` | SMALLINT | raw codes 0,1,2,3,4,5 (5 = Klubowy sorts between 1 and 2) |
+| `pierwszy_holding` | SMALLINT | 1 on the first-visit hour(s) |
+| `_ingest_ts` | TIMESTAMP | when the batch was written |
+| `_batch_id` | VARCHAR | `bronze_<date>_<runid>` |
+| `_source` | VARCHAR | `mssql` / `simulator` |
+| `year`, `month` | INTEGER | hive keys from `doba_hazardowa` |
+
+### Silver `player_day` — key (`int_global_id_gosc`, `hazard_date`), unique
+
+Columns as in §3.3 step 4. Additional technical: `_silver_run_id`, `_silver_ts`.
+
+### Gold `player_state` — key `int_global_id_gosc`, unique
+
+| column | meaning |
+|---|---|
+| `first_visit_date` | from `pierwszy_holding_eod`, fallback = earliest observed day |
+| `last_visit_date` | max hazard_date seen |
+| `visit_seq_incl` | number of active days so far (inclusive) |
+| `ltv_bet_incl`, `ltv_drop_incl`, `ltv_net_incl` | cumulative sums inclusive of last visit |
+| `gap_sum_incl` | sum of `days_since_prev_visit` so far |
+| `last_status_vip_eod` | for VIP trajectory flags on the next visit |
+| `last_event_date__<event>` | one column per `event_trigger` used by any `counter_since_event` spec row (e.g. `last_event_date__vip_upgrade_day`) |
+| `last_k_values__<col>` | **not stored** — visit-kind lags use the window, see D9 |
+| `_state_as_of` | hazard_date of the last processed day |
+
+The set of `last_event_date__*` columns is **derived from the feature spec** at run time, so adding a counter spec row adds a state column automatically; a full rebuild is required when a new event trigger is introduced (it back-fills the history).
+
+# Run modes
+
+## Full rebuild (`scripts/run_full_rebuild.R`)
+
+1. Wipe silver and gold (bronze is kept unless `--wipe-bronze`).
+2. Bronze: for each month in `[PERIOD_START, D-1]` not yet in the batch log → `source_fetch_hourly(month_start, month_end)` → write. Parallel over months (§6).
+3. Silver: one `COPY TO` per month partition, sequential, from `sql/silver_player_day.sql` with `WHERE hazard_date BETWEEN ? AND ?`. Then SCD2 from the whole silver.
+4. Gold backward: one SQL pass over the whole silver using unbounded and `RANGE BETWEEN INTERVAL` frames (`sql/gold_backward_full.sql`, generated by the feature-spec engine in `mode = "full"`). If `memory_limit` is exceeded, run the same SQL per `hash(int_global_id_gosc) % N_BUCKETS` bucket sequentially and append.
+5. Gold forward: `sql/gold_forward.sql` over the whole silver (lead-based).
+6. Gold state: `sql/gold_state_from_backward.sql` — last row per player from `features_backward` mapped into state columns.
+7. Quality checks, run log, feature catalog.
+
+Triggers for a full rebuild: any change to `config/feature_spec.csv` that adds a new family instance with history dependence (cumulative, counter_since_event with a new event), a threshold change in `pipeline_config.yml`, a bronze correction, or a failed reconciliation.
+
+## Daily incremental (`scripts/run_daily.R`)
+
+Let `D = Sys.Date()`, `T = D − 1` (target day), `W_MAX` = the largest `horizon` among backward rolling/lag spec rows (currently **90**), `H_MAX` = 90 (largest label horizon).
+
+| Step | Action | Scope | Reads | Writes |
+|---|---|---|---|---|
+| 1 | Bronze ingest | day T | source | 1 bronze file |
+| 2 | Silver `player_day` | day T | bronze partition of T's month, filtered to T | 1 silver file |
+| 3 | `touched` = players active on T | — | silver day T | temp table |
+| 4 | Silver SCD2 | touched players | old SCD2 + silver T | full small rewrite |
+| 5 | Gold backward | day T, touched players | silver `[T-W_MAX, T]` filtered `IN touched`; `player_state` | 1 gold file |
+| 6 | Gold state | all players | old state + gold backward T | full small rewrite |
+| 7 | Gold forward | days `[T-H_MAX, T]`, all players | silver `[T-H_MAX, T]` | 91 gold files (delete + write) |
+| 8 | Quality checks + run log | — | — | `_meta/runs.parquet` |
+
+Steps 5 and 6 are the only steps with a non-trivial correctness argument; §4.3 gives it.
+
+## Lookback-scoping rule and reasoning
+
+The brief proposed rescan tiers of 7 days / 30 days / a quarter. **Validation result: the tiers don't map onto the features; a per-family rule does.** Every feature in the reference script and in the spec pattern falls into exactly one of three classes:
+
+| Class | Definition | Examples | Correct incremental treatment | Rescan depth |
+|---|---|---|---|---|
+| A. Windowed backward | depends on `[t − W, t]` only | `bet_30d_before`, `bet_amt_day_ma7`, calendar lags, `visits_30d_before` | recompute day T from silver `[T−W_MAX, T]` for touched players | `W_MAX` (90) — read only, 1-day write |
+| B. Non-windowed backward | depends on all history ≤ t, but is a **monoid fold** (running sum/count/max-date) | `ltv_*_before`, `visit_seq_period`, `days_since_first_visit`, `avg_days_between_visits`, `days_since_prev_visit`, `days_since_last_vip_upgrade`, `vip_*_day` flags | `state(T−1) ⊕ silver(T)`; no rescan at all | 0 — state table |
+| C. Forward-looking | depends on `[t, t + H]` | `*_30d_after`, `days_to_next_visit`, `churn_*` labels | rewrite every open row `t ≥ T − H_MAX`; a row is final when `t + H_MAX ≤ T` | `H_MAX + 1` (91) — read and write |
+
+Why this beats the 7/30/quarter tiers:
+
+* A **7-day tier is unnecessary.** No feature is *written* for more than one day in class A; the read window is set by the largest horizon, and reading 7 vs 90 days of silver for a few thousand touched players costs milliseconds of difference thanks to partition pruning + bloom filters. Splitting reads by horizon would add code paths for no measurable gain.
+* A **30-day tier is wrong** as soon as any 60/90-day backward feature exists (the brief itself asks for `ma90`). The rule must be `W_MAX`, computed from the spec, not hard-coded.
+* **Class B must not be rescanned at all.** Rescanning 30 or 90 days cannot reproduce an all-history cumulative sum; only a state carry or a full rebuild can. The brief flagged this; the state table is the answer.
+* The **quarterly pass is not a rebuild**; it is a *reconciliation* (§4.4). The only things the daily run cannot cover are (i) state-carry drift caused by a bug, (ii) bronze corrections, (iii) a spec change. None of these are fixed by a wider rescan of the same code path — they're detected by running the *other* code path (full) on a sample and diffing.
+
+Both class-A and class-B features are **exact** under this scheme when bronze for closed days is immutable — the assumption stated in §2. Class C is exact by construction because every open row is recomputed from silver every day.
+
+**Edge cases the implementer must handle explicitly** (each has a test in `tests/testthat/test-incremental.R`):
+
+1. Player returns after > `W_MAX` days: class A features are computed from an empty window (sums 0, MAs NA via the denominator rule); class B comes from state (correct LTV, correct `visit_seq`). Full-rebuild result must be identical.
+2. New player on day T (not in state): state row created; `first_visit_date = T` if `pierwszy_holding_eod = 1`, else fallback `T` with `first_visit_source = "fallback"`.
+3. Pipeline skipped a day (run for T when state `_state_as_of = T − 3`): `run_daily()` must **refuse** and instruct to run `run_daily(target_days = seq(state_as_of + 1, T))`, which loops days in order. Never jump.
+4. Re-running T after success: silver/gold files for T are replaced (same content), state is recomputed from gold backward T (not double-added — state is derived *from* the written gold row, never incremented in place).
+5. Re-running T after a failure mid-way: files for T may partially exist → each step's `lake_write_days()` deletes T's files first; state is only written after gold backward T succeeded. Run log records step-level status.
+
+## Reconciliation (replaces "quarterly rescan")
+
+`scripts/run_reconcile.R`, scheduled **monthly** (first Monday; monthly rather than quarterly because it is cheap and catches drift 3× sooner):
+
+1. Choose a player sample: `hash(int_global_id_gosc) % 20 == run_number % 20` (5 %, rotating so every player is covered in 20 months).
+2. Run the **full-rebuild** gold SQL for the sample over `[D − 120, D − 1]` into a temp DuckDB table.
+3. Anti-join against incremental gold (backward + forward) on every feature column with a tolerance of `1e-9` for doubles.
+4. Write `data/_meta/reconcile_<date>.parquet` with diff rows; if `nrow(diff) > 0` → log `status = "DRIFT"` and exit non-zero (caller decides whether to trigger full rebuild). Expected diffs: none. Label flips are **not** drift — they are expected inside the 91-day open window and the comparison excludes rows with `label_final_flag = 0`.
+
+## Idempotency and failure handling
+
+* Every script opens one DuckDB connection (`utils_duckdb::lake_connect()`), sets `PRAGMA threads`, `memory_limit`, `temp_directory = data/_meta/tmp` (spill), `preserve_insertion_order = false`.
+* Every write is day-scoped and delete-then-write; every log append is a single Parquet file appended to a directory (`_meta/runs/` may become a directory if contention appears; Phase 2 keeps a single file rewritten via `INSERT ... ; COPY TO`).
+* `run_daily()` returns a structured list (`step`, `status`, `rows`, `seconds`) and writes it; a non-`ok` step stops the run with `rlang::abort()` carrying the step name.
+
+# Engine: DuckDB with duckplyr
+
+## What goes where
+
+| Need | Tool | Reason |
+|---|---|---|
+| Open lake datasets, filter by partition/date/player, simple aggregations, joins with small tables | `duckplyr::read_parquet_duckdb(..., prudence = "stingy")` + dplyr verbs | readable, lazy, no fallbacks allowed |
+| `RANGE BETWEEN INTERVAL` window frames (rolling 7/30/90 with true calendar semantics) | raw SQL (`DBI::dbGetQuery` / `dbExecute` with `sql/*.sql` templates) | not expressible in dbplyr/duckplyr — confirmed constraint |
+| `QUALIFY`, ASOF joins, SCD2 interval building, `LAG()` on a densified spine | raw SQL | same |
+| Writing Parquet | `COPY (SELECT …) TO … (FORMAT PARQUET, PARTITION_BY (year, month), …)` | control over row groups, sort, bloom filters, filename pattern |
+| Inspecting files in docs | `arrow::open_dataset()` + `duckplyr` | reader-friendly in Quarto |
+
+`prudence = "stingy"` is set on **every** `read_parquet_duckdb()` call through the wrapper `lake_read(layer, dataset)`. Any silent fallback to R materialization becomes an error, which is what we want in a pipeline. The wrapper is the only place that constructs lake paths.
+
+The implementer must verify the installed duckplyr API at setup (`packageVersion("duckplyr")`, function name `read_parquet_duckdb` vs `duckplyr_df_from_parquet`, argument name `prudence` vs `.prudence`) and record it in `progress.md` — this API changed between 0.4 and 1.x.
+
+## DuckDB settings (in `lake_connect()`)
+
+```
+SET threads = <cores>;                -- default is fine; do not oversubscribe when R workers also run
+SET memory_limit = '<from config, default 60% of RAM>';
+SET temp_directory = 'data/_meta/tmp';
+SET preserve_insertion_order = false; -- lets the optimizer parallelize scans/writes
+SET enable_object_cache = true;       -- caches parquet metadata across queries
+```
+
+## Bloom filters — placement and rationale
+
+DuckDB ≥ 1.2 **writes** Parquet bloom filters automatically for columns that end up dictionary-encoded, and **reads** them for `=`/`IN` predicates on those columns to skip row groups. Two consequences drive the placement:
+
+| Dataset | Bloom useful? | Why | Enforcement |
+|---|---|---|---|
+| silver `player_day`, gold `features_backward` | **Yes**, on `int_global_id_gosc` | the daily gold step reads these with `WHERE int_global_id_gosc IN (touched)` — a high-cardinality equality/IN predicate over a 4-month date range; bloom + min/max on a **player-sorted** file skip most row groups | sort by player inside each day file; `ROW_GROUP_SIZE 122880`; verify with `SELECT * FROM parquet_metadata(...)` / `parquet_bloom_probe()` |
+| bronze `fact_hourly` | **No** | bronze is read one whole day at a time; the predicate is on `doba_hazardowa`, handled by hive partition + min/max stats; a bloom filter on player would cost write time and never be probed | none |
+| gold `features_forward` | **No** | always read/written by date window, all players | none |
+| `player_state`, `vip_status_scd2` | No | tiny, read whole | none |
+
+Dictionary encoding has a cardinality cap per row group; if player ids in a day file exceed it, DuckDB skips the dictionary and no bloom filter is written. The setup script must check this once on real data volumes (`parquet_metadata` → `bloom_filter_offset`), and if absent, reduce `ROW_GROUP_SIZE` to 60 000. Document the outcome in `docs/02_silver.qmd`.
+
+# Parallelization
+
+| Stage | Bound by | Decision | Mechanism |
+|---|---|---|---|
+| Source → bronze, full rebuild | network / MSSQL I/O | **parallel by month**, 4 workers max (MSSQL connection budget) | `future::plan(multisession, workers = 4)` + `furrr::future_walk(months, bronze_ingest_month)`; each worker opens its own DBI connection |
+| Source → bronze, daily | one query | none | — |
+| Simulator generation | CPU (R) | parallel by month, same `furrr` pattern | deterministic `hash()` seeds make chunk order irrelevant |
+| Silver build | DuckDB CPU | none at R level; DuckDB uses all cores | one `COPY TO` per month, sequential loop |
+| Gold backward, full | DuckDB CPU / memory | none at R level; **sequential player-hash buckets** only if memory spills | `WHERE hash(int_global_id_gosc) % :n = :i` loop; results are per-player so bucketing is exact |
+| Gold backward, daily | tiny | none | — |
+| Gold forward | DuckDB CPU | none | — |
+| Reconciliation | DuckDB | none | — |
+
+Anti-pattern to avoid (stated for the implementer): running several DuckDB connections in R workers against the same lake for compute. Each would spawn its own thread pool and they'd compete for the same cores and memory; the single connection is already saturating them.
+
+# Reusable behavioral feature pattern
+
+## The spec table — `config/feature_spec.csv`
+
+One row per **feature request**, fanning out to one column per horizon. Columns:
+
+| column | type | required for | values |
+|---|---|---|---|
+| `feature_name` | chr | all | template; `{h}` is replaced by the horizon, e.g. `bet_amt_day_lag{h}`, `bet_amt_day_ma{h}`; no `{h}` for single-column features |
+| `family` | chr | all | `counter_since_event`, `lag`, `rolling_sum`, `rolling_avg`, `rolling_avg_active`, `rolling_count`, `cumulative`, `recency_prev_visit`, `frequency_ratio`, `event_flag` |
+| `source_column` | chr | lag, rolling_*, cumulative, frequency_ratio (numerator) | a silver column, or a previously defined feature (topological order = row order) |
+| `horizons` | chr | lag, rolling_* | `"1;3;7"` — semicolon list of integers (days) |
+| `direction` | chr | rolling_* | `before` (default, excludes current day) / `after` (excludes current day, class C) |
+| `lag_kind` | chr | lag | `calendar` (default) / `visit` |
+| `event_trigger` | chr | counter_since_event, event_flag | a 0/1 column in silver or an earlier feature: `pierwszy_holding_eod`, `vip_upgrade_day` |
+| `event_which` | chr | counter_since_event | `first` / `last` |
+| `denominator` | chr | frequency_ratio | column or expression, e.g. `days_since_first_visit + 1` |
+| `fill_inactive` | chr | lag(calendar), rolling_* | `0` (default for sums/counts) / `NA` |
+| `inclusive` | int | cumulative | `0` (default: exclude current day, e.g. `ltv_*_before`) / `1` (include current day, e.g. `visit_seq_period`) |
+| `class` | chr | derived, not edited | A/B/C, filled by `spec_validate()` from family+direction |
+| `description` | chr | all | business meaning, goes to the feature catalog |
+| `added_on`, `owner` | chr | all | audit |
+
+Validation (`R/06_feature_spec_engine.R::spec_validate()`): unknown family → error; `{h}` present iff `horizons` given; source column must exist in silver or in an earlier row; `direction = after` only for `rolling_*`; class assignment; computes `W_MAX` and `H_MAX`; renders `feature_catalog.parquet`.
+
+## The engine
+
+```
+apply_feature_spec(spec, mode = c("full", "daily"), con, target_day = NULL, touched = NULL)
+```
+
+Responsibilities (sketch — full implementation is Phase 2):
+
+1. `spec_validate(spec)` → validated spec with `class`, `W_MAX`, `H_MAX`.
+2. Build the **input frame** as a DuckDB temp view `feat_input`:
+   * `mode = "full"`: whole silver, plus a densified calendar spine per player from `first_visit_date` to the last date (needed for calendar lags and `RANGE` frames to be exact; rows with no activity carry zeros and `is_active = 0`).
+   * `mode = "daily"`: silver `[T − W_MAX, T]` for touched players, joined to `player_state` as an anchor row at `_state_as_of`; densified the same way.
+3. For each spec row, call the family emitter `emit_<family>(row, mode)`, which returns a character vector of SQL select expressions (one per horizon). Emitters are pure functions of the spec row; they use `glue::glue_sql` templates from `sql/families/<family>.sql`.
+4. Assemble one `SELECT` with all expressions over `feat_input` using window clauses `PARTITION BY int_global_id_gosc ORDER BY hazard_date`, keep only `is_active = 1` rows (the spine is an implementation detail), and in daily mode keep only `hazard_date = T`.
+5. Return a lazy DuckDB relation (the caller writes it with `lake_write_days()`).
+
+Class-B families (`cumulative`, `counter_since_event`, `recency_prev_visit`, `frequency_ratio` whose numerator is class B) have **two emitters**: `emit_*_full()` uses `ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING` / `MAX(...) OVER (...)`; `emit_*_daily()` uses `state.<col>_incl` from the anchor. Same function name, `mode` switch inside, and `test-feature-engine.R` asserts equality on synthetic data.
+
+Class-C rows are **not** handled by this engine at all; they live in `sql/gold_forward.sql` (one file, three horizons parameterized) because their rewrite cadence is different and the label logic (right-censoring) should stay in one readable place.
+
+## Family semantics (exact definitions the emitters implement)
+
+| family | SQL core (full mode) | daily mode |
+|---|---|---|
+| `lag`, calendar | on the densified spine: `LAG(src, h) OVER (w)`; inactive days already have `fill_inactive` | same, window of `W_MAX` suffices since `h ≤ W_MAX` (validated) |
+| `lag`, visit | `LAG(src, h) OVER (w) ` over **active rows only** | same within window; NA if fewer than `h` visits in window — documented limitation |
+| `rolling_sum` before | `SUM(src) OVER (w RANGE BETWEEN INTERVAL h DAY PRECEDING AND INTERVAL 1 DAY PRECEDING)` | same |
+| `rolling_count` | `rolling_sum` of `is_active` | same |
+| `rolling_avg` | `rolling_sum / NULLIF(LEAST(h, days_since_first_visit), 0)` | same |
+| `rolling_avg_active` | `rolling_sum / NULLIF(rolling_count, 0)` | same |
+| `cumulative` (LTV before) | `SUM(src) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)` | `state.ltv_<src>_incl` |
+| `counter_since_event`, which = first | `hazard_date − MIN(CASE WHEN trigger=1 THEN hazard_date END) OVER (w ROWS UNBOUNDED PRECEDING)` | `hazard_date − state.first_event_date__<trigger>` |
+| `counter_since_event`, which = last | same with `MAX` | `state.last_event_date__<trigger>` |
+| `recency_prev_visit` | `hazard_date − LAG(hazard_date) OVER (w)` over active rows, first row → 0 | `hazard_date − state.last_visit_date` |
+| `frequency_ratio` | `numerator / NULLIF(denominator, 0)` (both already columns) | same |
+| `event_flag` | e.g. `vip_upgrade_day = (status > LAG(status))` | uses `state.last_status_vip_eod` |
+
+`w` = `PARTITION BY int_global_id_gosc ORDER BY hazard_date`.
+
+## The four worked examples as spec rows
+
+```
+feature_name                    family                 source_column   horizons  direction lag_kind  event_trigger        event_which denominator                 fill_inactive
+days_since_first_visit          counter_since_event    -               -         -         -         pierwszy_holding_eod first       -                           -
+days_since_last_vip_upgrade     counter_since_event    -               -         -         -         vip_upgrade_day      last        -                           -
+bet_amt_day_lag{h}              lag                    bet_amt_day     1;3;7     -         calendar  -                    -           -                           0
+bet_amt_day_ma{h}               rolling_avg            bet_amt_day     7;30      before    -         -                    -           -                           0
+bet_{h}d_before                 rolling_sum            bet_amt_day     30        before    -         -                    -           -                           0
+visits_{h}d_before              rolling_count          flag_any_activity_day 30  before    -         -                    -           -                           0
+ltv_bet_before                  cumulative             bet_amt_day     -         -         -         -                    -           -                           -
+days_since_prev_visit           recency_prev_visit     -               -         -         -         -                    -           -                           -
+avg_days_between_visits         frequency_ratio        gap_sum_incl    -         -         -         -                    -           visit_seq_period            -
+freq_active_days_per_day        frequency_ratio        visit_seq_period -        -         -         -                    -           days_since_first_visit + 1  -
+vip_upgrade_day                 event_flag             status_vip_eod  -         -         -         -                    -           -                           -
+```
+
+The full seeded spec (every feature of the reference `.qmd` expressed as a row) is in `config/feature_spec.csv`. `days_since_first_visit` and `days_since_last_vip_upgrade` differ by two cells; the three lags are one row; the two moving averages are one row — which is the requirement.
+
+## Horizon validation
+
+* Lags `1;3;7`: kept. 1 = yesterday's behavior, 3 and 7 approximate a "weekend / week" cadence typical of casino visits; they cost nothing (three `LAG` calls). Any other horizon is a spec edit.
+* Rolling `7;30;90` for MAs and `30` for the legacy sums: kept; `90` is the reason `W_MAX = 90`, and it aligns the backward read window with the forward label horizon, which keeps the mental model simple ("everything looks 90 days each way").
+* The brief's `rolling_30()` R function is **retired**: the same semantics are one `RANGE BETWEEN INTERVAL` frame on a densified spine in DuckDB, which also removes the `group_modify()` per-player R loop — the slowest part of the reference script.
+
+# Source connector and simulator
+
+* Interface: `source_fetch_hourly(date_from, date_to, cfg)` → tibble in bronze contract shape (without technical columns).
+* `R/01_source_mssql.R`: `DBI` + `odbc`; DSN/driver/server/db from `config/pipeline_config.yml` (`source.mssql`), credentials from environment variables (`RD_MSSQL_UID`, `RD_MSSQL_PWD`) or Windows integrated auth. The query is `sql/source_fact_hourly.sql` with `?` placeholders bound via `dbSendQuery` + `dbBind`. Written production-ready, unit-tested only for SQL text (no live DB in tests).
+* `R/02_source_simulator.R`: reuses the five-profile generator from prior work (`generate_synthetic_lake.R` → `sim_generate_hourly(date_from, date_to, n_players, cfg)`). Determinism rule: every random draw is a function of `hash(player_id, hazard_ts, draw_name)` so that re-fetching the same day gives identical rows (required for idempotency and dedup tests). Produces the bronze contract shape including realistic `pierwszy_holding`, VIP promotions, night activity, churners and returners (a "returns after 120 days" profile is required for edge-case test 1).
+* Selection: `cfg$source$kind %in% c("simulator", "mssql")`.
+
+# Testing and quality
+
+`tests/testthat/`, run with `testthat::test_dir("tests/testthat")` (no package). Uses the simulator with a small fixed `n_players = 200` over 8 months.
+
+| file | asserts |
+|---|---|
+| `test-contracts.R` | every layer matches its YAML contract after a full rebuild |
+| `test-silver-dedup.R` | ingesting the same day twice → identical silver |
+| `test-feature-engine.R` | for each spec row, `mode = "full"` == `mode = "daily"` on the last 10 days, replayed day by day |
+| `test-incremental.R` | the 5 edge cases of §4.3; full rebuild over `[S, E]` == full rebuild over `[S, E−10]` + 10 daily runs, **all** columns |
+| `test-labels.R` | right-censoring: rows within 30/60/90 days of the max date have `NA` labels; label becomes final exactly when horizon elapses |
+| `test-spec-validate.R` | invalid families/horizons rejected; `W_MAX` computed |
+| `test-reconcile.R` | injects a drift (edit one state row) and expects `DRIFT` |
+
+Quality checks at run time (`R/08_quality_checks.R`): contract check, key uniqueness, row-count-vs-bronze sanity (`silver_rows ≤ bronze_rows`), no negative hour counts, `hazard_date` range equals requested days, state `_state_as_of == T` after the run.
+
+# Project layout
+
+```
+RD_lake_medallions/
+├── RD_lake_medallions.Rproj
+├── README.md                     # how to run; points to docs
+├── CLAUDE.md                     # rules for the implementing model
+├── progress.md                   # phase checklist, decisions log, API verification notes
+├── config/
+│   ├── pipeline_config.yml       # paths, dates, thresholds, engine settings, source
+│   ├── feature_spec.csv          # THE spec table
+│   └── contracts/*.yml           # bronze / silver / gold contracts
+├── R/
+│   ├── 00_setup.R                # sources all R/ files, loads config, options
+│   ├── 01_source_mssql.R
+│   ├── 02_source_simulator.R
+│   ├── 03_bronze_ingest.R
+│   ├── 04_silver_build.R
+│   ├── 05_gold_build.R           # orchestrates backward / state / forward
+│   ├── 06_feature_spec_engine.R  # spec_validate, apply_feature_spec, emit_*
+│   ├── 07_labels_forward.R       # class-C runner around sql/gold_forward.sql
+│   ├── 08_quality_checks.R
+│   ├── 09_reconcile.R
+│   ├── utils_duckdb.R            # lake_connect, sql_template, run_sql
+│   └── utils_lake.R              # lake_path, lake_read, lake_write_days, batch/run logs
+├── sql/
+│   ├── source_fact_hourly.sql    # MSSQL, parameterized
+│   ├── silver_player_day.sql     # CTEs cleaned→conformed→deduped→player_day
+│   ├── silver_vip_scd2.sql
+│   ├── gold_input_frame.sql      # densified spine (+ state anchor in daily mode)
+│   ├── gold_forward.sql          # labels + *_after sums
+│   ├── gold_state_from_backward.sql
+│   ├── gold_views.sql
+│   └── families/*.sql            # one glue template per family
+├── scripts/
+│   ├── run_full_rebuild.R
+│   ├── run_daily.R
+│   ├── run_reconcile.R
+│   └── run_tests.R
+├── tests/testthat/
+├── docs/                         # Quarto website (_quarto.yml)
+│   ├── 00_architecture_plan.qmd  # this document
+│   ├── 01_bronze.qmd … 07_runbook.qmd
+└── data/ (git-ignored)  lake/{bronze,silver,gold}, _meta/
+```
+
+# Implementation order for Phase 2
+
+Each step ends with tests green and a `progress.md` tick. Do not start a step before the previous one's tests pass.
+
+1. `00_setup.R`, `utils_duckdb.R`, `utils_lake.R` (connect, settings, `lake_write_days`, logs). Verify duckplyr API names; record in `progress.md`.
+2. Simulator (`02_source_simulator.R`) + bronze ingest + batch log. Test: idempotency, shape.
+3. Silver `player_day` SQL + build + contracts. Test: dedup.
+4. Silver SCD2.
+5. Feature spec engine: `spec_validate`, input frame, emitters for class A (`lag`, `rolling_*`) in full mode. Test against a hand-computed 3-player fixture.
+6. Emitters for class B in full mode; `gold_state_from_backward.sql`. Full rebuild runs end to end.
+7. Emitters in daily mode; `run_daily.R`; edge-case tests; full-vs-incremental equality test.
+8. Forward/labels SQL and its rolling rewrite. Label tests.
+9. Reconciliation script and test.
+10. Quality checks wired into both runners; run log.
+11. MSSQL connector (code + SQL, not live-tested).
+12. Quarto docs `01`–`07`, feature catalog rendering, README.
+
+# Skills inventory
+
+What a developer/analyst must know to build, run and maintain this pipeline. Level: **B** = must be able to build it, **R** = must be able to run/maintain it.
+
+| Area | Concrete skills | Level |
+|---|---|---|
+| Parquet / Arrow lake | hive partitioning, why `year/month` and not `day`; row groups, min/max statistics, dictionary encoding, bloom filters; file-per-day naming for surgical rewrites; append-only vs delete-then-write; reading `parquet_metadata()` | B |
+| DuckDB internals (relevant subset) | `COPY TO` options; `SET memory_limit/threads/temp_directory`; spilling; `hash()` vs `random()` in joins (optimizer hoisting); `preserve_insertion_order`; object cache; `QUALIFY`; `FILTER (WHERE)`; `TRY_CAST` | B |
+| Window-function semantics | `ROWS` vs `RANGE` frames; `RANGE BETWEEN INTERVAL` needs a dense, ordered axis; exclusion of the current row; `LAG/LEAD` on sparse vs densified axes; unbounded frames for cumulative sums; why per-player `PARTITION BY` makes bucketing exact | B |
+| Point-in-time correctness | closed-day assumption; right-censoring of forward labels; "final" vs "open" rows; leakage risks when forward features sit next to backward ones | B/R |
+| Incremental / CDC patterns | idempotent batches, batch and run logs, monoid state carry (running totals extended by delta), rewrite windows sized by horizon, reconciliation instead of rescans, refuse-to-skip-days | B |
+| Medallion discipline | bronze immutability; silver's six responsibilities; SCD2 intervals; contracts as YAML; gold split by rewrite cadence | B/R |
+| duckplyr / dbplyr | lazy relations, `prudence = "stingy"`, what cannot be translated (interval frames, ASOF, QUALIFY) and the hybrid SQL pattern; `glue_sql` templating; parameter binding | B |
+| R project hygiene | `here`, `config`/`yaml`, `renv` lockfile, sourcing an `R/` folder without a package, `testthat::test_dir`, `rlang::abort` with classes, structured logging | B |
+| Parallelism in R | `future`/`furrr` for I/O-bound ingest; per-worker DB connections; why not to parallelize DuckDB compute from R | B |
+| Feature engineering (behavioral) | RFM logic; lifecycle counters; lag vs rolling vs cumulative; denominator choices for moving averages; declaring features as spec rows and reading the generated SQL | B/R |
+| SQL Server side | parameterized queries via ODBC, `DATEADD`, hazard-day vs calendar-day, integrated auth, connection budgets | B |
+| Quarto | website project, rendering inspectable intermediate tables, callouts, `df-print: paged`, embedding the feature catalog | R |
+| Operations | Task Scheduler/cron invocation, reading run logs, interpreting a `DRIFT` reconcile, when to trigger a full rebuild | R |
+
+# Verification points for the implementer
+
+Things that must be checked against the installed versions before writing code, with the answer recorded in `progress.md`:
+
+1. `duckplyr` version and the exact names of: parquet reader function, prudence argument, and how to pass `hive_partitioning = TRUE`.
+2. `duckdb` R package version ≥ 1.2 (bloom filter write/read). If lower: upgrade; do not work around.
+3. Whether `COPY TO … PARTITION_BY` honours `FILENAME_PATTERN` with `{uuid}` in the installed version (needed for `lake_write_days`); fallback is writing the day's frame to a temp file and moving it.
+4. Windows path handling: DuckDB accepts forward slashes; always build paths with `here::here()` and `normalizePath(winslash = "/")`.
+5. `odbc` driver name available on the machine (`odbc::odbcListDrivers()`).

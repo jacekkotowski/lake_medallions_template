@@ -1,0 +1,293 @@
+---
+title: "Bronze — raw hourly facts"
+---
+
+Bronze is the only layer that talks to the source system. It stores the hourly gameplay facts
+exactly as the source delivers them, plus three technical columns that record *when* and *from
+where* each row arrived. Nothing in bronze is ever corrected, deduplicated or deleted. If a day is
+fetched twice, both copies stay, and silver decides which one wins (plan §3.2, §3.3). That rule is
+what makes every later layer rebuildable: whatever silver and gold compute, the raw input they
+computed it from is still on disk.
+
+This page walks through the path of one day: source → bronze file → batch log → contract check.
+Every chunk runs against a throw-away lake in a temp directory filled by the simulator, so you
+can run the page on a laptop without SQL Server.
+
+```{r}
+#| label: setup
+here::i_am("docs/01_bronze.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
+source(here::here("R", "00_setup.R"))
+demo_cfg <- cfg
+demo_root <- normalizePath(file.path(tempdir(), "lake_demo"), winslash = "/", mustWork = FALSE)
+unlink(demo_root, recursive = TRUE)
+demo_cfg$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths,
+                             ~ file.path(demo_root, .x))
+demo_cfg$source$kind <- "simulator"
+demo_cfg$source$simulator$n_players <- 200       # small and fast; production default is 5000
+demo_cfg$period$start <- Sys.Date() - 120
+con <- lake_connect(demo_cfg)
+```
+
+## What the source delivers
+
+**`source_fetch_hourly(date_from, date_to, cfg)`** is the only function bronze calls. It returns
+one row per player per hazard hour (`int_global_id_gosc × hazard_ts`) with the columns of
+`config/contracts/bronze_fact_hourly.yml`, minus the technical ones. `cfg$source$kind` picks the
+implementation: `mssql` sends the parameterized query in `sql/source_fact_hourly.sql` to SQL
+Server, and `simulator` generates the same shape locally.
+
+A *hazard day* (`doba_hazardowa`) is the casino's gaming day, not the calendar day, and
+`godzina24` is the hour within it. `hazard_ts` combines the two into one timestamp, and it is the
+column that identifies an hour.
+
+```{r}
+#| label: fetch
+day <- Sys.Date() - 3
+facts <- source_fetch_hourly(day, day, demo_cfg)
+dplyr::glimpse(facts)
+```
+
+**The SQL Server connector** (`R/01_source_mssql.R`) is used when `source.kind: mssql`.
+**`mssql_connection_args(cfg)`** builds the ODBC arguments from `source.mssql`. Credentials come
+only from Windows authentication or the `RD_MSSQL_UID` / `RD_MSSQL_PWD` environment variables.
+**`mssql_connect(cfg)`** checks that the configured ODBC driver is installed before connecting.
+**`source_query_sql(cfg, con)`** fills the configured `schema.table` into `sql/source_fact_hourly.sql`,
+quoted by the connection, and makes sure the query has exactly two `?` parameters.
+**`source_fetch_hourly_mssql()`** binds the two dates, fetches, and refuses a result whose columns
+differ from the bronze contract. The query sent for a table `dbo.fact_hourly` looks like this (it is
+shown with ANSI quotes; a live SQL Server connection quotes names as `[dbo].[fact_hourly]`):
+
+```{r}
+#| label: mssql-query
+mssql_demo <- demo_cfg
+mssql_demo$source$mssql$table <- "fact_hourly"
+cat(source_query_sql(mssql_demo))
+```
+
+**The simulator** (`sql/simulator_hourly.sql`, parameters in `source.simulator` of the config)
+builds its history in nine small CTEs you can read top to bottom: players and their join dates,
+a behaviour profile per player (`regular`, `weekend`, `whale`, `churner`, `returner`), a
+player-day spine, the daily visit decision, a running VIP rank, then sessions, hours and amounts.
+It never calls `random()`. Every "random" choice is `hash(player, day, hour, 'draw name')` turned
+into a number between 0 and 1, so a day fetched alone is identical to the same day inside a
+month-long fetch. Bronze idempotency and the dedup tests depend on that.
+
+`sql_preview_cte()` shows any intermediate CTE of a template. This is the daily visit decision
+for five players, before hours are expanded:
+
+```{r}
+#| label: simulator-cte
+sim <- demo_cfg$source$simulator
+sim_con <- DBI::dbConnect(duckdb::duckdb())
+duckdb::duckdb_register(sim_con, "_sim_profiles", sim_profiles(demo_cfg))
+sim_sql <- sql_template(
+  "simulator_hourly.sql", sim_con,
+  profiles = "_sim_profiles", n_profiles = length(sim$profiles), n_players = 5L,
+  player_id_offset = as.integer(sim$player_id_offset), anchor_date = demo_cfg$period$start,
+  join_window_days = 10L, date_from = day, date_to = day,
+  churn_lo = 20L, churn_hi = 80L, returner_days_before_gap = 30L, returner_gap_days = 120L,
+  no_flag_share = 0.05, null_net_share = 0.01, p_promo = 0.01, p_demo = 0.002,
+  rank_to_code = sql_case_map(sim_con, "vip_rank", unlist(demo_cfg$vip_sort_order),
+                              as.integer(names(demo_cfg$vip_sort_order))))
+sql_preview_cte(sim_con, sim_sql, "activity", n = 8) |>
+  dplyr::select(int_global_id_gosc, profile, doba_hazardowa, tenure_days, is_active, vip_delta)
+DBI::dbDisconnect(sim_con, shutdown = TRUE)
+```
+
+The profiles exist so that later tests have something to catch. For example, a `returner` stays
+away for 120 days, longer than the 90-day feature window, and 5 % of players never get the
+`pierwszy_holding` first-visit flag, which exercises silver's fallback.
+
+## Writing a batch
+
+**`bronze_ingest_day(con, cfg, day, force = FALSE)`** is the daily entry point. It checks the
+batch log first. If the day already has a batch with `status = "ok"`, it returns `"skipped"`
+without contacting the source. Otherwise it fetches the day and hands the rows to
+**`bronze_write_batch()`**. That function casts every column to the contract type, adds
+`_ingest_ts`, `_batch_id = bronze_<date>_<runid>` and `_source` (`sql/bronze_batch.sql`), writes one
+new file under `year=/month=`, and returns the batch-log row. The day's older files are **not**
+deleted (`lake_write_days(replace = FALSE)`).
+
+```{r}
+#| label: ingest-day
+bronze_ingest_day(con, demo_cfg, day)
+bronze_ingest_day(con, demo_cfg, day)                    # second call: skipped, source untouched
+```
+
+`force = TRUE` fetches again and appends a second batch next to the first. You would do this when
+the source corrected a day. Both files stay; silver keeps, for each player-hour, the row with the
+latest `_ingest_ts`.
+
+```{r}
+#| label: ingest-force
+Sys.sleep(1)                                              # run ids have one-second resolution
+bronze_ingest_day(con, demo_cfg, day, force = TRUE)
+basename(lake_day_files(demo_cfg, "bronze", day))
+```
+
+**`bronze_ingest_range(con, cfg, date_from, date_to, workers)`** is the full-rebuild entry point.
+It skips days that are already done, groups the rest by month, and fetches each month once. With
+`workers > 1` the months run in parallel R processes (`future`/`furrr`, plan §6), each with its own
+DuckDB connection. The source is I/O-bound, so that parallelism pays off; DuckDB compute later is
+not parallelized from R. Workers do not touch the batch log. They return their rows (through
+**`bronze_ingest_month()`**), and the main process appends them in one write. A month still
+produces one file and one log row **per day**, so bronze looks the same whichever path wrote it.
+
+```{r}
+#| label: ingest-range
+log_rows <- bronze_ingest_range(con, demo_cfg, Sys.Date() - 40, Sys.Date() - 1, workers = 1)
+nrow(log_rows)
+```
+
+## The batch log and idempotency
+
+`data/_meta/batches.parquet` has one row per day batch: which day, how many rows, `ok` or
+`failed`, whether it was forced, and the error message if it failed. Days on which nobody played
+get a row with `rows = 0` and no file, so they are not fetched again tomorrow.
+
+```{r}
+#| label: batch-log
+meta_log_read(con, demo_cfg, "batches") |>
+  dplyr::filter(hazard_date >= day - 2) |>
+  dplyr::select(batch_id, hazard_date, rows, status, forced)
+```
+
+## Checking the contract
+
+**`contract_check(con, relation_sql, contract_name)`** compares any SELECT with a YAML contract:
+missing or unexpected columns, wrong DuckDB types, NULLs where `nullable: false`, values outside
+`min`/`max` or `allowed`, and duplicate keys. It collects every violation before failing, so one
+run shows everything that is wrong. On success it returns the count per rule (all zero). Read
+lake data inside SQL with **`lake_scan(con, cfg, dataset)`**, which types the `year`/`month`
+directory keys as INTEGER to match the contracts.
+
+```{r}
+#| label: contract
+contract_check(con, glue::glue_sql("SELECT * FROM {lake_scan(con, demo_cfg, 'bronze')}", .con = con),
+               "bronze_fact_hourly") |>
+  head(8)
+```
+
+## Inspecting one batch with Arrow
+
+Bronze files are ordinary Parquet, so any tool can open them. Arrow shows the hive layout
+(`year=`/`month=` directories become columns) and the technical columns written by the batch:
+
+```{r}
+#| label: arrow
+arrow::open_dataset(lake_path(demo_cfg, "bronze")) |>
+  dplyr::filter(doba_hazardowa == !!day) |>   # !! : use the R value, not arrow's day() function
+  dplyr::count(`_batch_id`, `_source`) |>
+  dplyr::collect()
+```
+
+## Lake plumbing used by every layer
+
+Every layer reads and writes the lake through a handful of functions in `R/utils_duckdb.R` and
+`R/utils_lake.R`. They are the only code that knows where files live and how they are written.
+The examples in this section use a tiny synthetic frame so each mechanism is visible on its own;
+they write to datasets bronze does not use.
+
+**`lake_connect(cfg)` / `lake_disconnect(con)`.** Opens the single in-memory DuckDB connection a
+script uses and applies the engine settings from `config/pipeline_config.yml`: `memory_limit`,
+`temp_directory` (spill to `data/_meta/tmp`), `preserve_insertion_order = false`,
+`enable_object_cache`, and `threads` when it is set. The same settings go to duckplyr's default
+connection, because relations returned by `lake_read()` run there.
+
+```{r}
+#| label: connect
+run_sql(con, "SELECT name, value FROM duckdb_settings()
+              WHERE name IN ('memory_limit', 'preserve_insertion_order', 'enable_object_cache')",
+        fetch = TRUE)
+```
+
+**`run_sql(con, sql, fetch, step)` and `sql_template(name, con, ...)`.** `sql_template()` reads a
+file from `sql/` and fills its `{placeholders}` with `glue::glue_sql`, so values are quoted by
+DuckDB's rules and never pasted in. `run_sql()` runs the statement, times it, prints one log line
+when a `step` label is given, and turns any DuckDB error into an `rd_sql_error` condition that
+names the step.
+
+```{r}
+#| label: template
+sql_template("lake_assert_days.sql", con, stage = "some_temp_table", date_col = "hazard_date")
+```
+
+**`lake_write_days(con, cfg, relation_sql, days, dataset)`.** This is how every partitioned
+dataset gets written: one Parquet file per hazard day, stored under `year=/month=` directories
+and named `day_<date>_<runid>_0.parquet`. The SELECT runs once into a temp table. The function
+then checks two things: the table holds exactly the days you asked for, and `year`/`month` match
+`hazard_date`. After that, each day is written by deleting that day's old file and running one
+`COPY TO` (`sql/lake_copy_day.sql`), with rows sorted by player and date. Running the same day
+again therefore replaces it and never touches the rest of the month. Silver `player_day` and gold
+`features_backward` are also written with a higher dictionary size limit, which is what makes
+DuckDB write a bloom filter on `int_global_id_gosc` (a player id is unique within a day file, so
+the default limit would always be exceeded). Two arguments cover bronze: `date_col = "doba_hazardowa"`
+names its day column, and `replace = FALSE` keeps the older files of a day instead of deleting them.
+
+```{r}
+#| label: write-days
+days <- as.Date(c("2025-06-30", "2025-07-01"))
+frame_sql <- "
+  SELECT p.i::BIGINT AS int_global_id_gosc, d.hazard_date,
+         year(d.hazard_date)::INTEGER AS year, month(d.hazard_date)::INTEGER AS month,
+         (p.i * 10)::DOUBLE AS bet_amt_day
+  FROM range(1000) p(i)
+  CROSS JOIN (SELECT unnest([DATE '2025-06-30', DATE '2025-07-01']) AS hazard_date) d"
+manifest <- lake_write_days(con, demo_cfg, frame_sql, days, "silver_player_day")
+manifest
+run_sql(con, glue::glue_sql(
+  "SELECT row_group_id, num_values, bloom_filter_offset IS NOT NULL AS has_bloom
+   FROM parquet_metadata({manifest$file[1]}) WHERE path_in_schema = 'int_global_id_gosc'",
+  .con = con), fetch = TRUE)
+```
+
+**`lake_read(cfg, dataset)`.** Returns a lazy duckplyr frame over a dataset. It uses
+`prudence = "stingy"`, so anything that would quietly pull the data into R fails instead; you must
+call `collect()` yourself. For partitioned datasets it switches on hive partitioning and casts
+`year`/`month` back to integer. Filters on those columns still prune whole directories.
+
+```{r}
+#| label: read
+lake_read(demo_cfg, "silver_player_day") |>
+  dplyr::filter(month == 7L, int_global_id_gosc < 3) |>
+  dplyr::collect()
+```
+
+**`lake_write_whole(con, cfg, relation_sql, dataset)`.** Rewrites a small dataset that is kept as
+one file (`player_state`, `vip_status_scd2`; see `whole_datasets` in the config). The rows are
+staged first, written to `<file>.tmp` and then renamed over the old file. That order lets the
+SELECT read the very file it replaces, which is what the daily state update needs (old state
+plus one day).
+
+```{r}
+#| label: write-whole
+lake_write_whole(con, demo_cfg, "SELECT i::BIGINT AS int_global_id_gosc, 1 AS visit_seq_incl
+                                 FROM range(3) t(i)", "gold_state")
+state_file <- lake_whole_file(demo_cfg, "gold_state")
+lake_write_whole(con, demo_cfg, glue::glue_sql(
+  "SELECT int_global_id_gosc, visit_seq_incl + 1 AS visit_seq_incl FROM read_parquet({state_file})",
+  .con = con), "gold_state")
+lake_read(demo_cfg, "gold_state") |> dplyr::collect()
+```
+
+**`meta_log_append(con, cfg, log_name, row)` / `meta_log_read(con, cfg, log_name)`.** These keep
+the bronze batch log (`data/_meta/batches.parquet`) and the run log (`runs.parquet`). Each log's
+columns and types are defined in `config/contracts/meta_<log>.yml`. An append casts the new rows
+to those types and rewrites the single file. Reading a log that doesn't exist yet returns an
+empty tibble with the right columns, so "has this day been ingested?" needs no special case.
+Only the main process appends; parallel ingest workers hand their rows back to it.
+
+```{r}
+#| label: meta-log
+meta_log_read(con, demo_cfg, "batches")
+meta_log_append(con, demo_cfg, "batches", tibble::tibble(
+  batch_id = "bronze_2025-07-01_demo", hazard_date = as.Date("2025-07-01"), source = "simulator",
+  rows = 1000, status = "ok", forced = FALSE, ingest_ts = Sys.time(), message = NA_character_))
+meta_log_read(con, demo_cfg, "batches")
+```
+
+```{r}
+#| label: teardown
+lake_disconnect(con)
+unlink(demo_root, recursive = TRUE)
+```

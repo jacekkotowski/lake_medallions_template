@@ -1,0 +1,107 @@
+# Single source of truth for paths, dates, thresholds and engine settings.
+# Loaded by R/00_setup.R into `cfg`. Never hard-code any of these in R/ or sql/.
+
+project_name: RD_lake_medallions
+
+paths:
+  lake_root: data/lake
+  bronze: data/lake/bronze/fact_hourly
+  silver_player_day: data/lake/silver/player_day
+  silver_vip_scd2: data/lake/silver/vip_status_scd2
+  gold_backward: data/lake/gold/features_backward
+  gold_forward: data/lake/gold/features_forward
+  gold_state: data/lake/gold/player_state
+  gold_state_prev: data/lake/gold/player_state_prev   # state as of the day before (re-runs, plan §4.3 case 4)
+  meta: data/_meta
+  tmp: data/_meta/tmp
+  logs: logs
+
+# Datasets written as ONE file (<dir>/<basename(dir)>.parquet, full rewrite); all other lake
+# datasets are hive-partitioned year=/month= with one file per day (plan §3.1).
+whole_datasets: [silver_vip_scd2, gold_state, gold_state_prev]
+
+period:
+  start: "2025-06-01"      # PERIOD_START for full rebuild
+  # end is always Sys.Date() - 1 (closed day); never set an end here
+
+source:
+  kind: simulator          # simulator | mssql
+  mssql:
+    driver: "ODBC Driver 18 for SQL Server"   # must be listed by odbc::odbcListDrivers() (see docs/07_runbook.qmd)
+    server: ""                 # host[,port] or host\instance
+    database: ""
+    schema: dbo                # object holding the hourly facts: <schema>.<table>
+    table: ""
+    trusted_connection: true   # Windows auth; false = RD_MSSQL_UID / RD_MSSQL_PWD env vars
+    encrypt: "yes"             # ODBC Driver 18 encrypts by default
+    trust_server_certificate: "no"   # "yes" only for servers with self-signed certificates
+    timeout_seconds: 30
+    query_file: sql/source_fact_hourly.sql
+  simulator:
+    # Deterministic: every draw is hash(player, day/hour, draw name) — no random() (CLAUDE.md rule 7).
+    # Players join on period.start + [0, join_window_days); profile = player index % 5.
+    n_players: 5000
+    player_id_offset: 1000000        # int_global_id_gosc = offset + player index
+    join_window_days: 180
+    returner_gap_days: 120           # must exceed W_MAX for edge-case test 1
+    returner_days_before_gap: 30
+    churner_lifetime_days: [20, 80]  # churners stop for good after this many days (uniform)
+    no_first_visit_flag_share: 0.05  # players whose source never sets pierwszy_holding (fallback path)
+    null_net_share: 0.01             # hours with net_result_amt NULL (silver recomputes it)
+    vip_promotion_p: 0.01            # per player-day, before activity; rank moves 0..5
+    vip_demotion_p: 0.002
+    profiles:                        # p_day = daily visit probability; p_weekend overrides Fri-Sun
+      regular:  {p_day: 0.30, bet_scale: 50,   start_rank: 0}
+      weekend:  {p_day: 0.05, p_weekend: 0.70, bet_scale: 80, start_rank: 0}
+      whale:    {p_day: 0.50, bet_scale: 2000, start_rank: 3}
+      churner:  {p_day: 0.40, bet_scale: 40,   start_rank: 0}
+      returner: {p_day: 0.30, bet_scale: 60,   start_rank: 1}
+
+thresholds:                 # from the reference .qmd — unchanged
+  high_intensity_bet_cnt: 10
+  high_intensity_bet_amt: 500
+  big_loss_threshold: -500
+  night_hour_start: 22
+  night_hour_end: 5
+  long_session_min_hours: 4
+
+vip_sort_order:             # raw status_vip code -> sort rank (0..5)
+  0: 0   # BRAK
+  1: 1   # Podstawowy
+  5: 2   # Klubowy
+  2: 3   # Srebrny
+  3: 4   # Zloty
+  4: 5   # Platynowy
+
+features:                   # feature spec engine (plan §7)
+  spec_file: config/feature_spec.csv
+  tenure_feature: days_since_first_visit    # rolling_avg denominator cap LEAST(h, tenure) (plan D10)
+  # silver columns that are NOT filled with 0 on days without a visit (they have no "zero" meaning)
+  no_fill_columns: [id_rg_gosc, status_vip_sorter_eod, status_vip_eod]
+
+labels:
+  horizons_days: [30, 60, 90]     # H_MAX = max()
+
+engine:
+  threads: null                    # null = DuckDB default (all cores)
+  memory_limit: "12GB"             # ~60% of 20 GiB RAM on the dev machine (6 cores, threads = default)
+  preserve_insertion_order: false
+  enable_object_cache: true
+  parquet:
+    compression: ZSTD
+    row_group_size: 122880
+    # Bloom filters are only written for dictionary-encoded columns. DuckDB's default dictionary
+    # cap (row_group_size / 20) is always exceeded by a player id that is unique per day file, so
+    # bloom datasets raise the cap to the row-group size (verified 2026-09-16, see progress.md).
+    bloom_datasets: [silver_player_day, gold_backward]
+    bloom_dictionary_size_limit: 122880
+  duckplyr_prudence: stingy
+  full_rebuild_player_buckets: 1   # raise (e.g. 8) only if gold full pass spills to disk
+
+parallel:
+  ingest_workers: 4                # month-level parallel ingest; MSSQL connection budget
+
+reconcile:
+  sample_modulus: 20               # 5% of players per run, rotating
+  lookback_days: 120
+  tolerance: 1e-9

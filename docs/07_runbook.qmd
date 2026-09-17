@@ -1,0 +1,170 @@
+---
+title: "Runbook"
+---
+
+This page is for the person who runs the pipeline: what to schedule, how to tell whether last
+night's run worked, and what to do when it didn't. Every command runs from the project root, and
+every script exits non-zero when something is wrong, so a scheduler can alert on the exit code
+alone.
+
+| when | command | exit codes |
+|---|---|---|
+| once, and after any change listed under *When a full rebuild is required* | `Rscript scripts/run_full_rebuild.R` (`--wipe-bronze` to re-ingest the source, `--end YYYY-MM-DD`) | 0 ok · 1 failed |
+| every morning | `Rscript scripts/run_daily.R` (processes yesterday) | 0 ok · 1 failed |
+| catching up missed days | `Rscript scripts/run_daily.R 2026-09-10 2026-09-15` | 0 ok · 1 failed |
+| first Monday of the month | `Rscript scripts/run_reconcile.R` | 0 ok · **3 drift** · 1 failed |
+| after any code or spec change | `Rscript scripts/run_tests.R` | 0 green · 1 failures |
+
+```{r}
+#| label: setup
+here::i_am("docs/07_runbook.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
+source(here::here("R", "00_setup.R"))
+demo_cfg <- cfg
+demo_root <- normalizePath(file.path(tempdir(), "runbook_demo"), winslash = "/", mustWork = FALSE)
+unlink(demo_root, recursive = TRUE)
+demo_cfg$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths,
+                             ~ file.path(demo_root, .x))
+demo_cfg$source$kind <- "simulator"
+demo_cfg$source$simulator$n_players <- 100
+demo_cfg$period$start <- Sys.Date() - 100
+end_day <- Sys.Date() - 1
+invisible(pipeline_full_rebuild(demo_cfg, spec, end_day = end_day - 2, workers = 1))
+invisible(pipeline_daily(demo_cfg, spec, seq(end_day - 1, end_day, by = "day")))
+con <- lake_connect(demo_cfg)
+```
+
+## Scheduling
+
+On Windows, create a Task Scheduler task that starts `Rscript.exe` with the argument
+`scripts\run_daily.R` in the project folder, early in the morning after the source has closed
+yesterday's hazard day. On Linux, a cron line does the same:
+`30 6 * * * cd /path/RD_lake_medallions && Rscript scripts/run_daily.R >> logs/daily.log 2>&1`.
+The daily run is safe to repeat: re-running a finished day replaces its files with identical ones.
+
+## Connecting to SQL Server
+
+The tests use the simulator. To load real data:
+
+1. Install **Microsoft ODBC Driver 18 for SQL Server** and check that R can see it:
+   `odbc::odbcListDrivers()$name`. When the project was set up, this machine only had the legacy
+   `SQL Server` driver. That driver still works if you set `source.mssql.driver: "SQL Server"`, but it
+   does not support `Encrypt=yes` with modern TLS.
+2. Fill `source.mssql` in `config/pipeline_config.yml`: `server`, `database`, `schema`, `table`. Keep
+   `trusted_connection: true` for Windows authentication, or set it to false and define the
+   environment variables `RD_MSSQL_UID` and `RD_MSSQL_PWD` for the account that runs the scheduler.
+   Credentials never go into the config file.
+3. Smoke-test one closed day before switching the pipeline over. This is the only check of the
+   T-SQL text against a real server; the automated tests cover the ODBC mechanics with the DuckDB
+   ODBC driver and the query text statically:
+
+```{r}
+#| label: mssql-smoke
+#| eval: false
+source("R/00_setup.R")
+cfg$source$kind <- "mssql"
+facts <- source_fetch_hourly(Sys.Date() - 2, Sys.Date() - 2, cfg)   # errors if columns differ from the contract
+dplyr::glimpse(facts)
+c(rows = nrow(facts), players = dplyr::n_distinct(facts$int_global_id_gosc),
+  hours_ok = all(facts$godzina24 %in% 0:23), vip_codes_known = all(facts$status_vip %in% c(0:5, NA)))
+```
+
+4. Set `source.kind: mssql` and run `Rscript scripts/run_full_rebuild.R --wipe-bronze`, so bronze holds
+   only source data (a simulator bronze would otherwise stay mixed in).
+
+## Reading the run log
+
+Every run appends one row per step to `data/_meta/runs.parquet`, whether it succeeded or failed.
+Each row records the run id, mode (`full`, `daily`, `reconcile`), target day, step, status (`ok`,
+`skipped`, `failed`, `DRIFT`), rows written, seconds and the error message. Read it with
+**`meta_log_read(con, cfg, "runs")`**:
+
+```{r}
+#| label: run-log
+meta_log_read(con, demo_cfg, "runs") |>
+  dplyr::filter(target_day == !!end_day) |>
+  dplyr::select(mode, step, status, rows, seconds, message)
+```
+
+The steps are wrapped by **`pipeline_step()`** in `R/10_pipeline.R`. A failing step is written as
+`failed` with its message, and the run stops at that step. The error keeps its class and gains
+`$step`, so the script's console line starts with `step <name>:`.
+
+The bronze batch log (`meta_log_read(con, cfg, "batches")`) shows what was fetched from the source.
+It is the place to look when silver seems to be missing rows.
+
+## Sanity checks
+
+The last step of every run, **`run_sanity_checks(con, cfg, spec, mode, day)`**, looks across the
+layers:
+- bronze, silver, gold backward and gold forward cover the same days;
+- silver has no more rows than bronze, and backward and forward have one row per silver row;
+- no hour count is negative;
+- `player_state` is as of the run day and has one row per player ever seen.
+
+Each write step has already checked its own YAML contract, so a failure here means the layers
+disagree with each other, not that one file is malformed.
+
+```{r}
+#| label: sanity
+run_sanity_checks(con, demo_cfg, spec, "daily", end_day)
+```
+
+## What to do when…
+
+**The daily run failed.** Read the `failed` row of the run log, fix the cause (source unreachable,
+disk full, a contract violation in new data), then run the same command again. Every step deletes
+and rewrites the day's files, and `player_state` is rebuilt from the saved state of the day before,
+so a half-finished day is repaired by re-running it. Nothing needs cleaning by hand.
+
+**Days were missed** (the machine was off). The next run refuses to skip days and prints the exact
+catch-up command:
+
+```{r}
+#| label: behind
+tryCatch(pipeline_daily(demo_cfg, spec, end_day + 3),
+         rd_pipeline_behind = function(e) conditionMessage(e))
+```
+
+Run `Rscript scripts/run_daily.R <first missing day> <yesterday>`, which processes the days in
+order.
+
+**The source corrected a past day.** Bronze is append-only. Ingest the corrected day again with
+`bronze_ingest_day(con, cfg, day, force = TRUE)`: a second batch appears next to the first, and
+silver keeps the newer rows. Features of later days depend on that day, so follow up with a full
+rebuild.
+
+**Reconciliation reported DRIFT** (exit code 3). Open the diff it names:
+
+```{r}
+#| label: drift-file
+#| eval: false
+d <- arrow::read_parquet("data/_meta/reconcile_2026-10-05.parquet")
+dplyr::count(d, dataset, column_name, sort = TRUE)
+```
+
+- **Drift in `player_state` only:** a running total went wrong. The next visit of each listed
+  player will carry the error into gold.
+- **Drift in `features_backward` for recent days only:** look for a spec or silver change made
+  without a rebuild.
+- **`(row)` differences:** a day file is missing or extra.
+
+In every case, run `Rscript scripts/run_full_rebuild.R` once the cause is understood. Reconciliation
+checks a different 5 % of players each month, so a clean result is evidence, not proof.
+
+## When a full rebuild is required
+
+- A row is added to `config/feature_spec.csv` that creates a new `player_state` column (a
+  cumulative feature on a new source, or a counter or event flag on a new trigger or source), or a
+  horizon grows beyond the current W_MAX or H_MAX.
+- A threshold, `vip_sort_order` or a label horizon changes in `config/pipeline_config.yml`.
+- `sql/silver_player_day.sql` or any template under `sql/families/` changes.
+- A bronze correction (see above), or reconciliation drift.
+
+A new class A row with a horizon of 90 days or less only affects days processed from then on.
+Rebuild anyway if the history should have the column too.
+
+```{r}
+#| label: teardown
+lake_disconnect(con)
+unlink(demo_root, recursive = TRUE)
+```

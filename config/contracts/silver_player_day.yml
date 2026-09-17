@@ -1,0 +1,38 @@
+dataset: silver_player_day
+# Produced by sql/silver_player_day.sql (plan §3.3 step 4 + day-level ratios). One row per player per
+# active hazard day. Column order = SQL output order. Amount/count sums are COALESCEd to 0.
+key: [int_global_id_gosc, hazard_date]
+columns:
+  int_global_id_gosc:       {type: BIGINT, nullable: false}
+  hazard_date:              {type: DATE, nullable: false}
+  id_rg_gosc:               {type: BIGINT, nullable: true}
+  bet_amt_day:              {type: DOUBLE, nullable: false}
+  bet_cnt_day:              {type: BIGINT, nullable: false, min: 0}
+  drop_amt_day:             {type: DOUBLE, nullable: false}
+  win_amt_day:              {type: DOUBLE, nullable: false}
+  win_cnt_day:              {type: BIGINT, nullable: false, min: 0}
+  net_day:                  {type: DOUBLE, nullable: false}
+  hours_active:             {type: INTEGER, nullable: false, min: 0, max: 24}
+  hours_high_intensity:     {type: INTEGER, nullable: false, min: 0, max: 24}
+  hours_loss:               {type: INTEGER, nullable: false, min: 0, max: 24}
+  hours_big_loss:           {type: INTEGER, nullable: false, min: 0, max: 24}
+  hours_night:              {type: INTEGER, nullable: false, min: 0, max: 24}
+  status_vip_sorter_eod:    {type: SMALLINT, nullable: true, min: 0, max: 5}   # NULL = code missing from vip_sort_order
+  pierwszy_holding_eod:     {type: SMALLINT, nullable: true, allowed: [0, 1]}
+  max_hourly_bet:           {type: DOUBLE, nullable: false}
+  status_vip_eod:           {type: SMALLINT, nullable: true, allowed: [0, 1, 2, 3, 4, 5]}
+  flag_any_activity_day:    {type: INTEGER, nullable: false, allowed: [0, 1]}
+  long_session:             {type: INTEGER, nullable: false, allowed: [0, 1]}
+  high_intensity_ratio:     {type: DOUBLE, nullable: false, min: 0, max: 1}
+  concentration_ratio:      {type: DOUBLE, nullable: false}
+  avg_bet_size_day:         {type: DOUBLE, nullable: false}
+  win_to_bet_ratio_day:     {type: DOUBLE, nullable: false}
+  night_activity_share_day: {type: DOUBLE, nullable: false, min: 0, max: 1}
+  loss_hour_share_day:      {type: DOUBLE, nullable: false, min: 0, max: 1}
+  big_loss_hour_share_day:  {type: DOUBLE, nullable: false, min: 0, max: 1}
+  net_to_drop_ratio_day:    {type: DOUBLE, nullable: false}
+  net_to_bet_ratio_day:     {type: DOUBLE, nullable: false}
+  year:                     {type: INTEGER, nullable: false}
+  month:                    {type: INTEGER, nullable: false}
+  _silver_run_id:           {type: VARCHAR, nullable: false}
+  _silver_ts:               {type: TIMESTAMP, nullable: false}

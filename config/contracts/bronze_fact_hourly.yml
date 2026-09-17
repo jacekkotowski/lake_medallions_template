@@ -1,0 +1,21 @@
+dataset: bronze_fact_hourly
+key: [int_global_id_gosc, hazard_ts, _batch_id]   # bronze is append-only; uniqueness only within a batch
+columns:
+  int_global_id_gosc: {type: BIGINT, nullable: false}
+  id_rg_gosc:         {type: BIGINT, nullable: true}
+  doba_hazardowa:     {type: DATE, nullable: false}
+  godzina24:          {type: SMALLINT, nullable: false, min: 0, max: 23}
+  hazard_ts:          {type: TIMESTAMP, nullable: false}
+  bet_cnt:            {type: INTEGER, nullable: true, min: 0}
+  win_cnt:            {type: INTEGER, nullable: true, min: 0}
+  bet_amt:            {type: DOUBLE, nullable: true}
+  win_amt:            {type: DOUBLE, nullable: true}
+  drop_amt:           {type: DOUBLE, nullable: true}
+  net_result_amt:     {type: DOUBLE, nullable: true}
+  status_vip:         {type: SMALLINT, nullable: true, allowed: [0,1,2,3,4,5]}
+  pierwszy_holding:   {type: SMALLINT, nullable: true, allowed: [0,1]}
+  _ingest_ts:         {type: TIMESTAMP, nullable: false}
+  _batch_id:          {type: VARCHAR, nullable: false}
+  _source:            {type: VARCHAR, nullable: false, allowed: [mssql, simulator]}
+  year:               {type: INTEGER, nullable: false}
+  month:              {type: INTEGER, nullable: false}

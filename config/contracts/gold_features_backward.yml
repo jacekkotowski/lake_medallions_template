@@ -1,0 +1,11 @@
+dataset: gold_features_backward
+# Produced by the feature spec engine (sql/gold_backward.sql). One row per player per active hazard day:
+# every silver column, then one column per expanded spec row (classes A and B), then year, month.
+# Feature columns are generated from config/feature_spec.csv, so they are not listed here
+# (extra_columns: true); the silver part and the key are checked.
+key: [int_global_id_gosc, hazard_date]
+columns_from: silver_player_day
+exclude_columns: [_silver_run_id, _silver_ts]
+extra_columns: true
+columns:
+  _backward_run_id: {type: VARCHAR, nullable: false}

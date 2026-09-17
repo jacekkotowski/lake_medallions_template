@@ -1,0 +1,189 @@
+---
+title: "Incremental correctness"
+---
+
+Every morning the pipeline processes one closed hazard day, T = yesterday. It must produce
+**exactly** the rows a full rebuild of all history would produce, while reading only a small
+part of the lake. This page explains how, and shows the tests that hold it to that promise.
+
+```{r}
+#| label: setup
+here::i_am("docs/05_incremental_logic.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
+source(here::here("R", "00_setup.R"))
+make_cfg <- function(name) {
+  x <- cfg
+  root <- normalizePath(file.path(tempdir(), name), winslash = "/", mustWork = FALSE)
+  unlink(root, recursive = TRUE)
+  x$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths, ~ file.path(root, .x))
+  x$source$kind <- "simulator"
+  x$source$simulator$n_players <- 200
+  x$period$start <- Sys.Date() - 150
+  x
+}
+end_day <- Sys.Date() - 1
+```
+
+## Three classes of features, three treatments
+
+| class | depends on | daily treatment | reads |
+|---|---|---|---|
+| A — windowed (`lag`, `rolling_*`) | the W_MAX days up to T | recompute T from silver | touched players × [T − W_MAX, T] |
+| B — history folds (`cumulative`, counters, recency, VIP flags) | all history | yesterday's `player_state` + today's row | touched players' state rows |
+| C — forward-looking (labels) | the days *after* a row | rewrite every still-open row (step 8) | [T − 90, T] |
+
+Class A needs no history beyond the window. Class B cannot be rebuilt from any window: a lifetime
+total needs all of history. So its running totals are carried in `gold/player_state`, one row per
+player. The columns of that table are derived from the spec.
+
+**`spec_state_columns(spec, con)`** lists them, with the aggregate a full rebuild uses and the
+one-day *fold* the daily run uses (`p` = yesterday's state, `t` = today's row):
+
+```{r}
+#| label: state-columns
+spec_state_columns(spec, DBI::dbConnect(duckdb::duckdb()))
+```
+
+## The daily run
+
+**`pipeline_daily(cfg, spec, target_days)`** (script: `scripts/run_daily.R`) runs, for each day in
+order, **`pipeline_daily_day()`**:
+
+0. `gold_state_base()` checks that `player_state` is as of T − 1, and otherwise refuses (below).
+1. `bronze_ingest_day()` → 2. `silver_build_player_day()` → 3. `gold_touched_players()`
+4. `silver_build_vip_scd2(mode = "daily")`
+5. **`gold_build_backward_daily()`**: the spine for touched players over [T − W_MAX, T], with the
+   state columns joined as `state__*` (`sql/gold_input_frame_daily.sql`), then the same engine in
+   `daily` mode; only row T is written.
+6. **`gold_build_state(mode = "daily")`**: state(T) = fold(state(T − 1), gold row of T)
+   (`sql/gold_state_daily.sql`).
+
+**`pipeline_full_rebuild(cfg, spec, end_day)`** (script: `scripts/run_full_rebuild.R`) does the same
+with unbounded windows over everything. Here is a full rebuild up to 5 days ago, followed by five
+daily runs:
+
+```{r}
+#| label: daily
+inc <- make_cfg("inc_demo")
+invisible(pipeline_full_rebuild(inc, spec, end_day = end_day - 5, workers = 1))
+invisible(pipeline_daily(inc, spec, seq(end_day - 4, end_day, by = "day")))
+```
+
+The same lake built by one full rebuild must be identical, feature by feature:
+
+```{r}
+#| label: compare
+full <- make_cfg("full_demo")
+invisible(pipeline_full_rebuild(full, spec, end_day = end_day, workers = 1))
+con <- lake_connect(inc)
+read_gold <- function(x) run_sql(con, glue::glue_sql(
+  "SELECT * EXCLUDE (_backward_run_id) FROM {lake_scan(con, x, 'gold_backward')}
+   ORDER BY int_global_id_gosc, hazard_date", .con = con), fetch = TRUE)
+a <- read_gold(inc)
+b <- read_gold(full)
+c(rows = nrow(a), identical_columns = sum(purrr::map_lgl(names(a), ~ isTRUE(all.equal(a[[.x]], b[[.x]])))),
+  columns = ncol(a))
+```
+
+## Why the state is exact: the base is always T − 1
+
+`player_state` is a single file, rewritten every day. Suppose the run for T succeeds and someone
+re-runs T. If the second run read the current file, it would add T's values a second time.
+**`gold_state_base(con, cfg, T)`** prevents that. Before the first write of T, the daily run copies
+the state as of T − 1 to `player_state_prev`. The function then returns the file whose
+`_state_as_of` is T − 1: the current one on a normal day, the snapshot on a re-run. The new state is
+always *derived* from that base plus the gold row of T, never incremented in place.
+
+```{r}
+#| label: base
+c(state = format(gold_state_as_of(con, inc, "gold_state")),
+  snapshot = format(gold_state_as_of(con, inc, "gold_state_prev")),
+  base_for_rerun_of_yesterday = basename(gold_state_base(con, inc, end_day)))
+```
+
+## The five edge cases (plan §4.3) and their tests
+
+Each case has a named test in `tests/testthat/test-incremental.R`, and each test compares the
+incremental result with a full rebuild of the same data.
+
+1. **A player returns after more than W_MAX days.** The window holds only today, so class A
+   features see an empty window (sums 0, averages NULL), while class B features come from the
+   state (lifetime totals, visit count, the full gap).
+2. **A new player on T.** There is no state row yet. The spine starts at T, the fold creates the
+   row, and `first_event_date__pierwszy_holding_eod` stays NULL when the source never set the
+   first-visit flag (days since first visit then fall back to the first visit day).
+3. **A skipped day.** If the state is older than T − 1, the run stops before writing anything and
+   says what to run. Days are never jumped:
+
+```{r}
+#| label: refuse
+tryCatch(gold_state_base(con, inc, end_day + 3), rd_pipeline_behind = function(e) conditionMessage(e))
+```
+
+4. **Re-running T after success.** Files for T are replaced with identical content, and the state
+   is rebuilt from the T − 1 snapshot.
+5. **Re-running T after a failure part-way.** A day file may already exist. `lake_write_days()`
+   replaces it, and the state was not written yet, so the base is still T − 1.
+
+The last test in the file is the plan's strongest check. On the 200-player, 240-day simulator lake,
+*full rebuild over [S, E]* must equal *full rebuild over [S, E − 10] + 10 daily runs*, for silver,
+SCD2, every gold column and every state column.
+
+## Reconciliation: checking the daily path with the full path
+
+The tests prove the two paths agree on simulator data. In production, three things can still make
+them drift apart: a bug that only real data triggers, a correction to already-ingested bronze, or
+a spec change applied without a rebuild. Running the daily code again would not notice any of
+these, so once a month (`scripts/run_reconcile.R`) the lake is checked with the **other** code path.
+
+**`reconcile_sample(con, cfg, spec, run_number)`**:
+
+1. picks a player sample with **`reconcile_sample_filter()`**:
+   `hash(player) % sample_modulus = run_number % sample_modulus`, i.e. 5 % of players, with a
+   different 5 % each run, so twenty runs cover every player;
+2. recomputes their `features_backward` over their whole history with the full-rebuild engine, their
+   `player_state` from that, and their final `features_forward` rows;
+3. compares all three, cell by cell, with the stored lake over the last `lookback_days` (120)
+   (`sql/reconcile_diff.sql`, built by **`reconcile_diff_sql()`**). Doubles may differ by the
+   relative tolerance 1e-9, and open forward rows are skipped because their labels are expected to
+   change;
+4. writes every difference to `data/_meta/reconcile_<date>.parquet` and returns `"OK"` or `"DRIFT"`.
+   The script exits with code 3 on drift, so a scheduler can alert and someone can decide on a full
+   rebuild.
+
+On the lake built above everything agrees (the demo checks all players at once):
+
+```{r}
+#| label: reconcile-ok
+inc$reconcile$sample_modulus <- 1
+con2 <- lake_connect(inc)
+ok <- reconcile_sample(con2, inc, spec, run_number = 0)
+ok[c("status", "as_of", "window_from", "sample_players")]
+```
+
+Now we corrupt one player's lifetime bet total in `player_state`, as a bug in a daily fold might,
+and reconcile again. The diff names the dataset, the player, the column and both values:
+
+```{r}
+#| label: reconcile-drift
+state_file <- lake_whole_file(inc, "gold_state")
+victim <- run_sql(con2, glue::glue_sql("SELECT min(int_global_id_gosc) AS p FROM read_parquet({state_file})",
+                                       .con = con2), fetch = TRUE)$p
+invisible(lake_write_whole(con2, inc, glue::glue_sql(
+  "SELECT * REPLACE (CASE WHEN int_global_id_gosc = {victim} THEN sum_incl__bet_amt_day + 100
+                          ELSE sum_incl__bet_amt_day END AS sum_incl__bet_amt_day)
+   FROM read_parquet({state_file})", .con = con2), "gold_state"))
+drift <- reconcile_sample(con2, inc, spec, run_number = 1)
+drift$status
+drift$diff |> dplyr::select(dataset, int_global_id_gosc, column_name, expected, actual)
+lake_disconnect(con2)
+```
+
+The corruption shows up in `player_state` right away. Without the check, it would reach
+`ltv_bet_before` on that player's next visit and stay wrong from then on.
+
+```{r}
+#| label: teardown
+lake_disconnect(con)
+unlink(dirname(dirname(lake_path(inc, "lake_root"))), recursive = TRUE)
+unlink(dirname(dirname(lake_path(full, "lake_root"))), recursive = TRUE)
+```

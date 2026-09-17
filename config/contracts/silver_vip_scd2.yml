@@ -1,0 +1,10 @@
+dataset: silver_vip_scd2
+# Produced by sql/silver_vip_scd2.sql (full) or sql/silver_vip_scd2_daily.sql (daily); one file, full rewrite.
+# One row per player per run of equal end-of-day VIP status. valid_to NULL = the open (current) interval.
+key: [int_global_id_gosc, valid_from]
+columns:
+  int_global_id_gosc: {type: BIGINT, nullable: false}
+  status_vip_eod:     {type: SMALLINT, nullable: true, allowed: [0, 1, 2, 3, 4, 5]}
+  valid_from:         {type: DATE, nullable: false}
+  valid_to:           {type: DATE, nullable: true}
+  _scd2_run_id:       {type: VARCHAR, nullable: false}

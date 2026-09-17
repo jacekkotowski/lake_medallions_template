@@ -1,0 +1,133 @@
+---
+title: "Start here"
+---
+
+This project turns raw casino gameplay records into a table you can model on: **one row per player
+per day**, with columns describing what they did before that day (visits, money, lifetime totals,
+how long since their last visit) and what happened after it (did they come back — the churn
+labels).
+
+You do not need to understand the internals to use it. This page is the short version: five
+commands, what each one does, and where to look when something breaks.
+
+## What you need
+
+* R (4.6 or newer) — everything else is R packages already installed in this project.
+* Nothing else. No database server, no cloud account. The project ships with a **simulator** that
+  invents realistic players, so you can run the whole thing on a laptop today.
+
+Open a terminal **in the project folder** (`RD_lake_medallions`). Every command below is typed
+there. In RStudio: the *Terminal* tab next to *Console*.
+
+## 1. Build the lake once
+
+```bash
+Rscript scripts/run_full_rebuild.R
+```
+
+This reads about 16 months of data and builds everything: raw hourly records → clean daily rows →
+features and labels. It takes a few minutes and prints one line per step. The last line says
+`full rebuild finished`.
+
+Where things end up (all under `data/`, which git ignores):
+
+| folder | what is in it |
+|---|---|
+| `data/lake/bronze/` | the raw hourly records, exactly as the source gave them |
+| `data/lake/silver/` | one clean row per player per day |
+| `data/lake/gold/` | the features, the labels, and one row per player with their running totals |
+| `data/_meta/` | logs: what was loaded, what each run did, what every feature column means |
+
+## 2. Look at the result
+
+Start R in the project folder and run:
+
+```r
+source("R/00_setup.R")        # loads the project
+con <- lake_connect(cfg)      # opens the database engine
+gold_register_views(con, cfg) # makes the modelling table available
+
+# the modelling table: features + labels, one row per player per day
+run_sql(con, "SELECT * FROM gold_player_day_features LIMIT 5", fetch = TRUE)
+
+# what does a column mean? every feature is described here:
+run_sql(con, "SELECT feature_name, description FROM
+        read_parquet('data/_meta/feature_catalog.parquet')", fetch = TRUE)
+```
+
+When you are finished: `lake_disconnect(con)`.
+
+**Important when modelling:** use the "before" columns as inputs and one churn label as the target,
+and keep only rows where that label is known (`label_90d_observed = 1` for the 90-day label). The
+"after" columns describe the future — they are targets, never inputs.
+
+## 3. Keep it up to date
+
+Once a day, every morning:
+
+```bash
+Rscript scripts/run_daily.R
+```
+
+It processes yesterday, which is the last day that is fully finished. Running it twice is harmless.
+If the computer was off for a few days, it tells you exactly what to type to catch up.
+
+To run it automatically: Windows *Task Scheduler* → new task → start a program → `Rscript.exe`,
+argument `scripts\run_daily.R`, and set *Start in* to the project folder.
+
+## 4. Check it monthly
+
+```bash
+Rscript scripts/run_reconcile.R
+```
+
+This rebuilds a sample of players from scratch and compares against what the daily runs produced.
+"no differences" means the daily updates are still exact. If it reports **DRIFT**, something is
+wrong: see the [Runbook](07_runbook.qmd).
+
+## 5. After you change anything
+
+```bash
+Rscript scripts/run_tests.R
+```
+
+About 17 minutes; it must end with no failures. Run it after editing any file in the project.
+
+## Adding a new feature
+
+You do not write code. Open `config/feature_spec.csv` and add a row, for example "average bet over
+the last 14 days". [Adding a feature](04_feature_spec_pattern.qmd) shows exactly which cells to
+fill for each kind of feature. Then:
+
+```bash
+Rscript scripts/run_tests.R
+Rscript scripts/run_full_rebuild.R     # so the new column exists for past days too
+```
+
+## When something goes wrong
+
+The scripts stop on the first problem and print which step failed. The same information is stored,
+so you can look later:
+
+```r
+source("R/00_setup.R"); con <- lake_connect(cfg)
+tail(meta_log_read(con, cfg, "runs"), 10)   # last 10 steps: status, rows, seconds, error message
+```
+
+The [Runbook](07_runbook.qmd) has a "What to do when…" section for the usual cases: a failed run,
+missed days, a corrected day in the source, drift.
+
+## If you want to understand it
+
+Read in this order — each page shows real data at every step:
+
+1. [Bronze](01_bronze.qmd) — where the data comes in and why nothing is ever edited there.
+2. [Silver](02_silver.qmd) — turning hourly rows into one clean row per day.
+3. [Gold](03_gold.qmd) — the features, and why a churn label is empty until enough time has passed.
+4. [Adding a feature](04_feature_spec_pattern.qmd) — the spec table.
+5. [Incremental correctness](05_incremental_logic.qmd) — why a daily update gives the same answer as
+   rebuilding everything.
+6. [Runbook](07_runbook.qmd) — operating it day to day.
+
+`00_architecture_plan.qmd` is the original design document, and `progress.md` in the project root
+records every place the finished code deviates from it, and why.

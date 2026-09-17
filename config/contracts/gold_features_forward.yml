@@ -1,0 +1,15 @@
+dataset: gold_features_forward
+# Produced by sql/gold_forward.sql. One row per player per visit day, same key as features_backward.
+# Label columns (label_<h>d_observed, churn_<h>d) follow cfg labels.horizons_days and forward sums
+# (<name>_<h>d_after) follow class C spec rows, so they are allowed without being listed.
+key: [int_global_id_gosc, hazard_date]
+extra_columns: true
+columns:
+  int_global_id_gosc: {type: BIGINT, nullable: false}
+  hazard_date:        {type: DATE, nullable: false}
+  next_visit_date:    {type: DATE, nullable: true}     # NULL = no visit within h_max days (or not yet observed)
+  days_to_next_visit: {type: BIGINT, nullable: true, min: 1}
+  label_final_flag:   {type: INTEGER, nullable: false, allowed: [0, 1]}
+  year:               {type: INTEGER, nullable: false}
+  month:              {type: INTEGER, nullable: false}
+  _forward_run_id:    {type: VARCHAR, nullable: false}

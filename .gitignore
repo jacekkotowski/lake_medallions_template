@@ -1,0 +1,13 @@
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+data/lake/
+data/_meta/
+!data/lake/*/.gitkeep
+!data/_meta/.gitkeep
+logs/*.log
+docs/_site/
+docs/.quarto/
+docs/*_files/
+renv/library/

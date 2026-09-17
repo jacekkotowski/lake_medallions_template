@@ -1,0 +1,14 @@
+dataset: meta_runs
+# data/_meta/runs.parquet — pipeline run log, append-only (plan §4.6). One row per run step.
+key: [run_id, target_day, step]
+columns:
+  run_id:     {type: VARCHAR, nullable: false}
+  mode:       {type: VARCHAR, nullable: false, allowed: [full, daily, reconcile]}
+  target_day: {type: DATE, nullable: true}
+  step:       {type: VARCHAR, nullable: false}
+  status:     {type: VARCHAR, nullable: false, allowed: [ok, failed, skipped, DRIFT]}
+  rows:       {type: BIGINT, nullable: true}
+  seconds:    {type: DOUBLE, nullable: true}
+  started_at: {type: TIMESTAMP, nullable: false}
+  message:    {type: VARCHAR, nullable: true}
+order_by: [started_at, run_id]

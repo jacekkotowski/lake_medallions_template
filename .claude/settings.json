@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(Rscript *)",
+      "Bash(quarto render *)",
+      "PowerShell(Rscript *)",
+      "PowerShell(quarto render *)",
+      "Read",
+      "Glob",
+      "Grep"
+    ]
+  }
+}

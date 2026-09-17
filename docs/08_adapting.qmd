@@ -1,0 +1,149 @@
+---
+title: "What this is, and how to adapt it"
+---
+
+This page is for two readers: someone deciding whether this approach is worth copying, and someone
+about to point it at a different business. It explains what the project does, which decisions are
+load-bearing and why, and what you change to reuse it elsewhere.
+
+## The problem it solves
+
+A business with repeat customers has an event stream — every visit, session, purchase or usage
+record — and wants to answer questions of the form *"given what we knew about this customer on
+day X, what happened next?"*: will they stop coming, what will they be worth, who should be
+contacted.
+
+Answering that needs a table with one row per customer per day, where every column describes only
+what was known **on that day**. Building such a table is deceptively hard:
+
+* **Leakage.** A feature accidentally computed from later data makes a model look brilliant in
+  testing and useless in production.
+* **Right-censoring.** "Did they churn within 90 days?" cannot be answered for the last 90 days.
+  Treating "hasn't come back yet" as "churned" poisons the training data.
+* **Cost.** Recomputing years of history every morning is wasteful; updating incrementally risks
+  producing numbers that quietly differ from a rebuild.
+* **Change.** Every new feature idea must not mean new bespoke code and a new chance to get points 1
+  to 3 wrong.
+
+This project is one worked answer, at a size a single analyst can own: plain files, one engine, and
+a test suite whose central claim is *the daily update equals a full rebuild, column for column*.
+
+## What it produces
+
+From the simulated source (5 000 players, 16 months) on an ordinary laptop:
+
+| | |
+|---|---|
+| source rows (hourly) | 1 734 840 |
+| daily rows per layer | 529 647 |
+| customers | 5 000 |
+| full rebuild | **2 min 43 s** (ingest 27 s · silver 56 s · features 64 s · labels 12 s) |
+| lake on disk | 212 MB (bronze 33 · silver 57 · gold 122) |
+| daily update | seconds |
+
+The deliverable is `gold_player_day_features`: 66 columns — the day's own measures, backward
+features (lags, rolling sums and averages, lifetime totals, recency, frequency, status changes),
+forward sums and churn labels at 30/60/90 days with explicit "is this label observed yet" flags.
+
+## The decisions that carry the weight
+
+**Three layers, each with one job.** Bronze keeps the source exactly as delivered and is never
+edited; silver cleans and conforms one day at a time; gold computes everything that looks across
+days. The payoff: when a number looks wrong you can always walk it back to raw rows, and any layer
+can be rebuilt from the one below.
+
+**Files named by day.** Every partitioned dataset is one Parquet file per day. Rewriting a day is
+delete-then-write of one file — which is what makes a daily run cheap, and re-running a day
+harmless. No table format (Iceberg, Delta) is needed to get atomic day-level updates.
+
+**Features are data, not code.** `config/feature_spec.csv` has one row per feature; an engine turns
+rows into SQL. Adding "average spend over the last 14 days" is a row, not a pull request. The engine
+also refuses combinations that would be wrong (for example a rolling window over a lifetime total,
+which cannot be computed correctly in the incremental path).
+
+**Three feature classes, three update strategies.** This is the core idea:
+
+| class | example | daily update |
+|---|---|---|
+| windowed | spend in the last 30 days | recompute from a 90-day slice |
+| history fold | lifetime spend, visit count, days since first visit | yesterday's stored total **+** today |
+| forward-looking | churn in 90 days, spend in the next 30 | rewrite the still-open rows |
+
+A lifetime total cannot be recovered from any window, so it is carried in a small `player_state`
+table. A forward-looking value is not knowable yet, so it stays NULL until its horizon closes.
+Getting these three right is the difference between a pipeline that drifts and one that does not.
+
+**Two code paths, and a monthly argument between them.** Reconciliation recomputes a rotating 5 %
+sample with the full-rebuild path and compares it with what the daily runs produced. Bugs, source
+corrections and unapplied config changes all show up here, because the check runs *different* code
+rather than the same code twice.
+
+**Contracts at every boundary.** Each dataset has a YAML file listing columns, types, ranges and
+keys; every write is checked against it. A source that changes shape fails at ingest with a precise
+message instead of silently poisoning features weeks later.
+
+**One engine, one machine.** DuckDB reads and writes the Parquet files directly. No cluster, no
+services, no cloud bill. This scales to a few hundred million source rows on a laptop; beyond that
+the same SQL runs on bigger machines, and only then is a distributed engine worth its complexity.
+
+## Adapting it to another business
+
+The code assumes very little about casinos. It assumes: **entities** (players) that generate
+**timestamped events** (hourly gameplay), aggregated to a **daily grain**, where you care about
+behaviour before a day and outcomes after it. That shape fits subscriptions, e-commerce, telecoms,
+gyms, games, B2B usage — anything with repeat activity.
+
+| you want to change | what to edit | rebuild? |
+|---|---|---|
+| the source (another DB, CSV, API export) | write one function returning the bronze columns; set `source.kind` | yes, once |
+| column names / extra raw fields | `config/contracts/bronze_fact_hourly.yml` + the source query | yes |
+| business rules (what counts as intense, night hours, VIP order) | `config/pipeline_config.yml` → `thresholds`, `vip_sort_order` | yes |
+| a new day-level measure | one CTE expression in `sql/silver_player_day.sql` + the silver contract | yes |
+| a new behavioural feature | one row in `config/feature_spec.csv` | yes, to backfill history |
+| label horizons (e.g. 7/14/28 days instead of 30/60/90) | `config/pipeline_config.yml` → `labels.horizons_days` | yes |
+| history depth, period start | `config/pipeline_config.yml` → `period.start` | yes |
+| how often it runs | the scheduler; the run itself is one command | no |
+
+**The entity and the grain** are the two things that are wired in more deeply. The key column
+`int_global_id_gosc` (player) and the daily grain appear in the silver SQL, the contracts and the
+feature engine's window definitions. Changing "player × day" to "subscriber × day" is a rename;
+changing to "device × hour" means revisiting the densified spine and every calendar-day window.
+Budget for that; do not expect it for free.
+
+**A worked example — a subscription business.** Events are usage records per subscriber; bronze
+becomes `subscriber_id × usage_hour`; silver aggregates minutes used, features used, plan tier at
+end of day; the spec grows `usage_30d_before`, `days_since_last_login`, `ltv_revenue_before`; labels
+become "cancelled within 30/60/90 days", derived from a cancellation flag rather than absence of
+visits — the only real code change, in `sql/gold_forward.sql`. Everything else is configuration.
+
+## Where it stops
+
+Be honest about the boundaries before adopting it:
+
+* **One fact stream, one grain.** Joining several sources at different grains is not designed for.
+* **Closed days only.** The pipeline processes yesterday. Intraday or streaming needs a different
+  shape.
+* **Late-arriving corrections** are handled by re-ingesting and rebuilding, not by merge logic.
+* **Single node.** Fine into the hundreds of millions of rows; not a warehouse replacement.
+* **No modelling.** It produces the training table; fitting, evaluating and serving models is
+  downstream work.
+* **Personal data.** The lake holds customer-level behaviour. Retention, access and anonymisation
+  are your responsibility; nothing here does that for you.
+
+## Using it as a teaching example
+
+The project was built to be read. Worthwhile paths through it:
+
+* **Data engineering:** [Bronze](01_bronze.qmd) → [Silver](02_silver.qmd) → [Gold](03_gold.qmd) —
+  medallion layers, contracts, idempotent writes, partitioning and bloom filters, all on real rows.
+* **Incremental correctness:** [Incremental correctness](05_incremental_logic.qmd) — the class
+  A/B/C distinction, state carry, and a test that a day-by-day replay equals a rebuild. This is the
+  part most pipelines get wrong.
+* **SQL craft:** `sql/` — window frames (`RANGE … INTERVAL` on a densified day spine), `QUALIFY` for
+  deduplication, gaps-and-islands for status history, right-censored labels.
+* **Metaprogramming that stays readable:** [Adding a feature](04_feature_spec_pattern.qmd) — a spec
+  table compiled to SQL, with validation that rejects incorrect combinations, and a catalog that
+  documents every generated column.
+* **Working with an AI assistant:** `CLAUDE.md`, `progress.md` and `.claude/skills/` show a plan
+  → implement → verify → record loop where each step had to be green and every deviation from the
+  plan is written down with its reason.

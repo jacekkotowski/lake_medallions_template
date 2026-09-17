@@ -1,0 +1,13 @@
+dataset: gold_player_state
+# Produced by sql/gold_state_from_backward.sql (full) or sql/gold_state_daily.sql (daily); one file.
+# One row per player ever seen. Fixed columns below; the running-total / last-event columns are derived
+# from the feature spec (spec_state_columns(): sum_incl__<src>, first|last_event_date__<trigger>,
+# last_value__<src>), so they are allowed without being listed (extra_columns: true).
+key: [int_global_id_gosc]
+extra_columns: true
+columns:
+  int_global_id_gosc: {type: BIGINT, nullable: false}
+  first_active_date:  {type: DATE, nullable: false}
+  last_active_date:   {type: DATE, nullable: false}
+  _state_as_of:       {type: DATE, nullable: false}
+  _state_run_id:      {type: VARCHAR, nullable: false}

@@ -1,0 +1,23 @@
+feature_name,family,source_column,horizons,direction,lag_kind,event_trigger,event_which,denominator,fill_inactive,inclusive,description,added_on,owner
+vip_status_change_day,event_flag,status_vip_sorter_eod,,,,,change,,,,1 when EOD VIP rank differs from previous visit,2026-09-16,JK
+vip_upgrade_day,event_flag,status_vip_sorter_eod,,,,,increase,,,,1 when EOD VIP rank higher than previous visit,2026-09-16,JK
+vip_downgrade_day,event_flag,status_vip_sorter_eod,,,,,decrease,,,,1 when EOD VIP rank lower than previous visit,2026-09-16,JK
+days_since_first_visit,counter_since_event,,,,,pierwszy_holding_eod,first,,,,Days since first visit (fallback: earliest observed day),2026-09-16,JK
+days_since_last_vip_upgrade,counter_since_event,,,,,vip_upgrade_day,last,,,,Days since most recent VIP upgrade; NA if never upgraded,2026-09-16,JK
+visit_seq_period,cumulative,flag_any_activity_day,,,,,,,,1,Running count of active days including current,2026-09-16,JK
+days_since_prev_visit,recency_prev_visit,,,,,,,,,,Days since previous active day; 0 on first row,2026-09-16,JK
+gap_sum_incl,cumulative,days_since_prev_visit,,,,,,,,1,Running sum of inter-visit gaps including current,2026-09-16,JK
+avg_days_between_visits,frequency_ratio,gap_sum_incl,,,,,,visit_seq_period,,,Expanding mean of inter-visit gap,2026-09-16,JK
+freq_active_days_per_day,frequency_ratio,visit_seq_period,,,,,,days_since_first_visit + 1,,,Share of days active since first visit,2026-09-16,JK
+ltv_bet_before,cumulative,bet_amt_day,,,,,,,,0,Lifetime bet amount before current day,2026-09-16,JK
+ltv_drop_before,cumulative,drop_amt_day,,,,,,,,0,Lifetime drop amount before current day,2026-09-16,JK
+ltv_net_before,cumulative,net_day,,,,,,,,0,Lifetime net before current day,2026-09-16,JK
+bet_{h}d_before,rolling_sum,bet_amt_day,30,before,,,,,0,,Bet amount over previous h calendar days excl. today,2026-09-16,JK
+win_{h}d_before,rolling_sum,win_amt_day,30,before,,,,,0,,Win amount over previous h days excl. today,2026-09-16,JK
+drop_{h}d_before,rolling_sum,drop_amt_day,30,before,,,,,0,,Drop over previous h days excl. today,2026-09-16,JK
+net_{h}d_before,rolling_sum,net_day,30,before,,,,,0,,Net over previous h days excl. today,2026-09-16,JK
+visits_{h}d_before,rolling_count,flag_any_activity_day,30,before,,,,,0,,Active days over previous h days excl. today,2026-09-16,JK
+bet_amt_day_lag{h},lag,bet_amt_day,1;3;7,,calendar,,,,0,,Bet amount h calendar days ago (0 if inactive),2026-09-16,JK
+bet_amt_day_ma{h},rolling_avg,bet_amt_day,7;30;90,before,,,,,0,,Calendar-day moving average of bet amount (tenure-capped denominator),2026-09-16,JK
+bet_{h}d_after,rolling_sum,bet_amt_day,30,after,,,,,0,,Bet amount over the next h days excl. today (NULL until observed),2026-09-17,JK
+visits_{h}d_after,rolling_count,flag_any_activity_day,30,after,,,,,0,,Active days over the next h days excl. today (NULL until observed),2026-09-17,JK
