@@ -1,3 +1,0 @@
-read CLAUDE.md and docs/00_architecture_plan.qmd, fill the environment verification block in progress.md, then implement step 1", and switch the model to Sonnet once step 1 is green and again after step 7. Since Sonnet works from the same progress.md and CLAUDE.md, the handoff is just a model switch mid-project.
-
-One thing that helps regardless of model: run Rscript scripts/run_tests.R after every step and make the model paste the test summary into progress.md before ticking the box — that keeps a cheaper model honest about what actually passed.

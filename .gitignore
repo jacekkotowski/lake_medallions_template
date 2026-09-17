@@ -12,3 +12,4 @@ docs/.quarto/
 docs/*_files/
 renv/library/
 docs/*.rmarkdown
+execute01.txt
