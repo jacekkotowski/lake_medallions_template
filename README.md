@@ -13,6 +13,7 @@ features and right-censored churn labels. A full rebuild and a one-day increment
 
 * **Just want to run it:** `docs/index.qmd` ("Start here") — five commands, what each one does, and
   where to look when something breaks.
+* **What happens next:** `ROADMAP.md` — going live on real data, modelling, operations, known debts.
 * **Deciding whether to copy the approach, or adapting it to another business:**
   `docs/08_adapting.qmd` — what problem it solves, which design decisions carry the weight, a table
   of "you want to change X → edit Y", and where the approach stops.

@@ -1,5 +1,8 @@
 # HANDOFF.md — Phase 2 plan for steps 2–12 (Sonnet, with Haiku for mechanical sub-tasks)
 
+> **Phase 2 is complete.** This file is the plan that produced it, kept for the record. What comes
+> next lives in `ROADMAP.md`; every decision made along the way is in `progress.md`.
+
 Written 2026-09-16 after step 1 by the model that wrote `R/utils_*.R`. This file does not replace
 `docs/00_architecture_plan.qmd` (still authoritative) or `CLAUDE.md` (still the rules). It adds what
 step 1 learned, the exact order of work, review gates, and the skills to build along the way.
