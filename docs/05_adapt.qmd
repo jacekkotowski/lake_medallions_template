@@ -1,0 +1,111 @@
+---
+title: "Adapt & grow"
+---
+
+```{r}
+#| include: false
+source("_common.R")
+fx <- fixture_lake()
+```
+
+## What it assumes about your business
+
+Very little. **Entities** (here: customers) generate **timestamped events**, events add up to
+**days**, and you care about behaviour before a date and outcomes after it. That fits retail,
+subscriptions, gaming, telecoms, banking, health services, B2B usage and machines.
+
+| here | in your business | where it lives |
+|---|---|---|
+| `customer_id` | subscriber, player, patient, account, device | every SQL file, the contracts |
+| event types (`visit`, `purchase`, …) | sessions, payments, logins, claims, calls | `config/contracts/events.yml`, `sql/silver_customer_day.sql` |
+| `campaign_contact` / `campaign_response` | any outreach and the reaction to it | same |
+| `tier` (a ranked category) | plan, VIP level, segment, risk band | `config: tiers` |
+| campaigns, holidays, seasons | any planned or known dates | `config/calendar.csv` |
+
+## You want … → edit …
+
+| you want | edit | then |
+|---|---|---|
+| a new behavioural feature | one row in `config/features.csv` | `run_tests.R`, then `run_rebuild.R` |
+| a new day-level measure (e.g. `n_logins`) | one line in the `per_day` CTE of `sql/silver_customer_day.sql` + the silver contract | rebuild |
+| your own data | export to CSV/Parquet with the bronze source columns, `source.kind: files` | rebuild |
+| a database source | `source_<kind>()` in `R/source.R` returning the same columns | rebuild |
+| other thresholds, tiers, horizons, cadence, population | `config/config.yml` | rebuild |
+| other marketing moments | `config/calendar.csv` | rebuild (moment features only) |
+| monthly instead of weekly snapshots | `snapshots.cadence: month` | rebuild |
+
+## Recipe: add a feature
+
+Say you want **"days with a support contact in the last 90 days"**. It is a windowed count with an
+event filter, so it is one row:
+
+```
+support_days_90d,intensity,count_days,,90,n_support > 0,,Days with a support contact in the last 90 days
+```
+
+The engine compiles it to:
+
+```{r}
+tibble(name = "support_days_90d", group = "intensity", family = "count_days", column = NA,
+       window = 90L, where = "n_support > 0", expression = NA, description = "") |>
+  spec_compile() |> pull(sql) |> cat()
+```
+
+Then:
+1. Run `Rscript scripts/run_tests.R`. Validation catches typos.
+2. Run `Rscript scripts/run_rebuild.R`. The feature is backfilled for every snapshot.
+3. Read `data/_meta/features_compiled.sql` to see the exact SQL.
+
+Combinations that need **no new code**:
+- any sum, count or max over any window with any filter;
+- days since the first or last occurrence of anything;
+- active days since anything;
+- the value on the last day;
+- any calendar moment;
+- any ratio, difference or bucket of features (`derived`).
+
+A genuinely new *kind* of feature (a median, a streak, a distinct count over days) is a new family:
+one template line in `family_templates` (`R/features_spec.R`), plus a hand-checked expectation in
+`tests/testthat/test-features.R`.
+
+## Recipe: point it at your data
+
+1. Export your events with these columns. Names and types come from the bronze contract.
+
+```{r}
+source_columns() |> select(column, type, description) |> knitr::kable()
+```
+
+2. Drop the files in `data/landing/` and set `source.kind: files` and `files_glob` in the config.
+3. Set `period.start`, and `period.end: null` (meaning yesterday).
+4. Run `Rscript scripts/run_rebuild.R`. If a column is missing or has the wrong type, the contract
+   says so before anything is written.
+5. Schedule `Rscript scripts/run_daily.R` every morning. It catches up any missed days by itself
+   and logs every step to `data/_meta/runs.csv`.
+
+## What to build next (and where it already exists)
+
+The v1 project this template was distilled from is in `archive/casino_v1/`. Its tag `casino-v1`
+runs. It already solved several of these problems:
+
+| when you hit this | build | start from |
+|---|---|---|
+| a model | time-based split with an `h`-day gap, glm + gradient boosting, calibration, explanations | archived `ROADMAP.md` § 3B |
+| scores in a dashboard | write scores to `gold/scores/`, add a view | new |
+| a live BI server for colleagues | Shaper (taleshape.com) on a Linux server, querying the same views | `PLAN.md` history |
+| snapshots get slow (years × millions of customers, daily cadence) | carry running totals per customer instead of rescanning history | `archive/casino_v1/R/05_gold_build.R`, `docs/05_incremental_logic.qmd` |
+| tier history as intervals | SCD2 (gaps-and-islands) | `archive/casino_v1/sql/silver_vip_scd2.sql` |
+| SQL Server as the source | an ODBC `source_mssql()` | `archive/casino_v1/R/01_source_mssql.R` |
+| a second, independent check of the numbers | sampled reconciliation | `archive/casino_v1/R/09_reconcile.R` |
+| fast lookups by id in big files | Parquet bloom filters | `archive/casino_v1/R/utils_lake.R` |
+| customer master data (birthdays, region) | a `customers` dimension; static attributes only | new |
+
+## Where it stops
+
+* **One event stream, one entity, daily grain.** Several sources at different grains, or hourly
+  features, need design work.
+* **Closed days only.** It loads yesterday, not the last five minutes.
+* **One machine.** DuckDB handles hundreds of millions of rows on a laptop. Beyond that the same SQL
+  runs on a bigger machine first.
+* **Personal data.** The lake holds customer-level behaviour. Retention, access and pseudonymisation
+  are your responsibility.

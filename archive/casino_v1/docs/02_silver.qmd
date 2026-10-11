@@ -1,0 +1,209 @@
+---
+title: "Silver — conformed daily facts"
+---
+
+Silver turns bronze's raw hourly rows into **one clean row per player per hazard day**. It is the
+first layer that makes decisions: which copy of a duplicated hour is true, what a negative bet
+count means, which VIP level a player ended the day on, which hours count as "night". Every
+decision is written down in one place, `sql/silver_player_day.sql`. Every threshold comes from
+`config/pipeline_config.yml`, so a reader can find the rule and a maintainer can change it without
+touching code.
+
+Silver never looks across days: each row depends only on bronze rows of its own day. Anything
+that needs history (lags, rolling sums, lifetime totals) belongs to gold. Because of that rule a
+day can be rebuilt on its own, and the daily run only rebuilds yesterday.
+
+```{r}
+#| label: setup
+here::i_am("docs/02_silver.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
+source(here::here("R", "00_setup.R"))
+demo_cfg <- cfg
+demo_root <- normalizePath(file.path(tempdir(), "silver_demo"), winslash = "/", mustWork = FALSE)
+unlink(demo_root, recursive = TRUE)
+demo_cfg$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths,
+                             ~ file.path(demo_root, .x))
+demo_cfg$source$kind <- "simulator"                 # production-size simulator: 5000 players
+demo_cfg$period$start <- Sys.Date() - 60
+con <- lake_connect(demo_cfg)
+days <- seq(Sys.Date() - 7, Sys.Date() - 1, by = "day")
+invisible(bronze_ingest_range(con, demo_cfg, min(days), max(days), workers = 1))
+```
+
+## The six responsibilities
+
+Plan §3.3 splits silver into six responsibilities. Four of them are CTEs of the SQL file, in this
+order, and each CTE does one thing:
+
+| # | Responsibility | Where |
+|---|---|---|
+| 1 | Cleaning — types, impossible values, missing net result | CTE `cleaned` |
+| 2 | Conformance — VIP sort rank, hourly flags from thresholds | CTE `conformed` |
+| 3 | Deduplication — one row per player-hour across bronze batches | CTE `deduped` |
+| 4 | Daily aggregation — sums, hour counts, end-of-day status, day ratios | CTE `player_day` + final SELECT |
+| 5 | SCD2 — VIP status intervals | `sql/silver_vip_scd2.sql` (step 4) |
+| 6 | Incremental refresh — rebuild exactly the requested days | `silver_build_player_day()` |
+
+**`silver_player_day_sql(con, cfg, days)`** fills the template for a set of days without running it.
+Together with **`sql_preview_cte(con, sql, cte)`**, which runs the chain up to any CTE, it lets you
+look at each responsibility's output on its own. The chunks below follow one player through all of
+them.
+
+```{r}
+#| label: fill
+sql <- silver_player_day_sql(con, demo_cfg, days)
+player <- sql_preview_cte(con, sql, "cleaned", n = 1)$int_global_id_gosc
+show <- function(cte, ...) {
+  run_sql(con, paste0(strsplit(as.character(sql), "\n-- @final\n")[[1]][1],
+                      glue::glue_sql("\nSELECT * FROM {`cte`} WHERE int_global_id_gosc = {player}
+                                      ORDER BY 1, 2, 3 LIMIT 6", .con = con)), fetch = TRUE) |>
+    dplyr::select(...)
+}
+```
+
+### 1. Cleaning
+
+`TRY_CAST` turns a value that doesn't fit its type into NULL instead of failing the whole run.
+Negative bet or win counts can't happen, so they become NULL: they are dropped from the day's sum
+rather than subtracted. When the source leaves `net_result_amt` empty, silver recomputes it as
+`win_amt − bet_amt`. `doba_hazardowa` is renamed to `hazard_date`, the key name used from here on.
+
+```{r}
+#| label: cleaned
+show("cleaned", int_global_id_gosc, hazard_date, godzina24, bet_cnt, bet_amt, win_amt, net_result_amt)
+```
+
+### 2. Conformance
+
+The raw `status_vip` codes are not in rank order: code 5 (Klubowy) sits between 1 and 2. The
+`vip_sort_order` block of the config maps each code to a rank. **`sql_case_map()`** turns that
+mapping into a `CASE` expression, so the order lives only in the config. The five hourly flags
+compare each hour against the `thresholds` block (high intensity, loss, big loss, night hours).
+
+```{r}
+#| label: conformed
+show("conformed", godzina24, status_vip, status_vip_sorter, flag_any_activity_hour,
+     flag_high_intensity_hour, flag_loss_hour, flag_big_loss_hour, flag_night_hour)
+```
+
+### 3. Deduplication
+
+Bronze can hold several batches of the same day (a forced re-ingest after a source correction).
+`QUALIFY row_number() OVER (PARTITION BY player, hazard_ts ORDER BY _ingest_ts DESC, _batch_id DESC) = 1`
+keeps exactly one row per player-hour: the one from the latest batch. `QUALIFY` is to a window
+function what `HAVING` is to an aggregate, and it avoids a wrapping subquery. Here we force a
+second batch for the last day and count the rows before and after dedup:
+
+```{r}
+#| label: deduped
+Sys.sleep(1)
+invisible(bronze_ingest_day(con, demo_cfg, max(days), force = TRUE))
+sql <- silver_player_day_sql(con, demo_cfg, days)
+chain <- strsplit(as.character(sql), "\n-- @final\n")[[1]][1]
+run_sql(con, paste(chain, glue::glue_sql(
+  "SELECT (SELECT count(*) FROM conformed WHERE hazard_date = {max(days)}) AS rows_before_dedup,
+          (SELECT count(*) FROM deduped   WHERE hazard_date = {max(days)}) AS rows_after_dedup",
+  .con = con)), fetch = TRUE)
+```
+
+### 4. Daily aggregation and ratios
+
+`player_day` sums the hours of each player's day. `status_vip_sorter_eod` is the highest rank
+reached that day, and the final SELECT maps it back to a code (`status_vip_eod`). The day ratios
+follow the reference script's convention: a ratio whose denominator is 0 is 0, not NULL
+(`COALESCE(x / NULLIF(d, 0), 0)`).
+
+```{r}
+#| label: player-day
+show("player_day", hazard_date, bet_amt_day, bet_cnt_day, net_day, hours_active, hours_night,
+     status_vip_sorter_eod, pierwszy_holding_eod)
+```
+
+### 6. Writing: incremental refresh and the contract
+
+**`silver_build_player_day(con, cfg, days)`** runs the query and writes one file per day with
+`lake_write_days()`. An existing file for the day is replaced, so rebuilding a day is always safe.
+It then checks the written days against `config/contracts/silver_player_day.yml`. A day with no
+bronze files is refused (`rd_silver_missing_bronze`) instead of silently producing nothing.
+**`silver_build_range(con, cfg, from, to)`** is the full-rebuild version: it builds every bronze day
+in the range, one month per call, sequentially, because DuckDB already uses every core within a
+call.
+
+```{r}
+#| label: build
+manifest <- silver_build_range(con, demo_cfg, min(days), max(days))
+manifest |> dplyr::mutate(file = basename(file))
+lake_read(demo_cfg, "silver_player_day") |>
+  dplyr::filter(hazard_date == !!max(days)) |>
+  dplyr::select(int_global_id_gosc, bet_amt_day, hours_active, status_vip_eod,
+                high_intensity_ratio, night_activity_share_day) |>
+  head(5) |>
+  dplyr::collect()
+```
+
+### 5. VIP status history (SCD2)
+
+Gold asks questions like "was this player Silver on 3 March?". Answering that from daily rows would
+mean finding the last visit before the date. `silver/vip_status_scd2` stores the answer directly
+as intervals, one row per run of equal end-of-day status: `valid_from` is the first day of the run
+and `valid_to` is the day before the next run starts (NULL means the interval is still open). Days
+without a visit belong to whichever interval was open, because a status can only be observed when
+the player plays.
+
+**`silver_build_vip_scd2(con, cfg, mode, day)`** writes the table in one of two ways:
+
+* `mode = "full"` (`sql/silver_vip_scd2.sql`) is the classic *gaps-and-islands* query. `LAG`
+  marks the days on which the status differs from the previous visit. A running count of those
+  marks numbers the runs, grouping by that number gives one row per run, and `LEAD` of the next
+  run's start closes each interval.
+* `mode = "daily"` (`sql/silver_vip_scd2_daily.sql`) extends the stored table by one day. For each
+  player active that day whose status differs from the open interval, it closes that interval
+  yesterday and opens a new one today. It first *rewinds* anything an earlier run of the same day
+  wrote, so running a day twice gives the same table. The tests replay every day and require the
+  result to equal full mode exactly.
+
+```{r}
+#| label: scd2
+silver_build_vip_scd2(con, demo_cfg, "full")
+changers <- run_sql(con, glue::glue_sql(
+  "SELECT int_global_id_gosc FROM read_parquet({lake_whole_file(demo_cfg, 'silver_vip_scd2')})
+   GROUP BY ALL HAVING count(*) > 1 LIMIT 1", .con = con), fetch = TRUE)$int_global_id_gosc
+run_sql(con, glue::glue_sql(
+  "SELECT int_global_id_gosc, status_vip_eod, valid_from, valid_to
+   FROM read_parquet({lake_whole_file(demo_cfg, 'silver_vip_scd2')})
+   WHERE int_global_id_gosc IN ({changers*}) ORDER BY valid_from", .con = con), fetch = TRUE)
+```
+
+## Bloom filters at production volume
+
+The daily gold step reads silver with `WHERE int_global_id_gosc IN (<players active yesterday>)`
+over a 90-day range. A Parquet bloom filter on the player id lets DuckDB skip row groups that
+cannot contain any of those players. DuckDB only writes a bloom filter for dictionary-encoded
+columns. A player id is unique within a day file, so the default dictionary limit is always
+exceeded and no filter would be written. Silver therefore raises the limit
+(`engine.parquet.bloom_datasets` in the config; see `progress.md`). Plan §5.3 asks for this to be
+checked once at realistic volume. Here it is for a day file of the 5,000-player simulator:
+
+```{r}
+#| label: bloom
+f <- manifest$file[nrow(manifest)]
+run_sql(con, glue::glue_sql(
+  "SELECT row_group_id, row_group_num_rows, encodings, bloom_filter_offset IS NOT NULL AS has_bloom
+   FROM parquet_metadata({f}) WHERE path_in_schema = 'int_global_id_gosc'", .con = con), fetch = TRUE)
+absent <- 999999999
+run_sql(con, glue::glue_sql(
+  "SELECT row_group_id, bloom_filter_excludes FROM parquet_bloom_probe({f}, 'int_global_id_gosc', {absent}::BIGINT)",
+  .con = con), fetch = TRUE)
+```
+
+**Outcome (verified 2026-09-16):** every row group of the silver day file is dictionary-encoded and carries
+a bloom filter, and a probe for an absent player id excludes the row group.
+A day file holds one row per active player: a few hundred rows in this demo, where most of the
+simulated players have not joined yet, and a few thousand in production. That fits in a single row
+group, so the filter works at the file level. When the daily gold step reads a 90-day range for a
+set of players, DuckDB can skip every day file that contains none of them without decompressing it.
+
+```{r}
+#| label: teardown
+lake_disconnect(con)
+unlink(demo_root, recursive = TRUE)
+```

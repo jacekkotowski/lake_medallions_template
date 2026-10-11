@@ -1,0 +1,19 @@
+# Bronze events: the source rows exactly as delivered, plus lineage. Append-only, never edited.
+dataset: events
+layer: bronze
+grain: one row per delivered event; an event delivered twice appears twice (silver deduplicates)
+key: []          # no unique key in bronze: duplicates are kept on purpose, silver removes them
+columns:
+  event_id:    {type: VARCHAR,   nullable: false, description: "Source key of the event; may arrive more than once"}
+  customer_id: {type: BIGINT,    nullable: false, description: "The entity the event belongs to"}
+  event_ts:    {type: TIMESTAMP, nullable: false, description: "When the event happened"}
+  event_type:  {type: VARCHAR,   nullable: false, allowed: [visit, purchase, refund, support, campaign_contact, campaign_response],
+                description: "visit/purchase/refund/support/campaign_response are customer actions; campaign_contact is ours"}
+  amount:      {type: DOUBLE,    description: "Money for purchase and refund events, NULL otherwise; may be NULL or negative by mistake (silver cleans)"}
+  channel:     {type: VARCHAR,   allowed: [web, app, store, email], description: "Where it happened; campaign contacts go out by email"}
+  tier:        {type: VARCHAR,   description: "The customer's tier at event time (config: tiers, ordered low to high)"}
+  campaign_id: {type: VARCHAR,   description: "For campaign events, the moment_id in config/calendar.csv"}
+  _batch_id:   {type: VARCHAR,   nullable: false, description: "Delivery the row arrived in; also the file name prefix"}
+  _ingest_ts:  {type: TIMESTAMP, nullable: false, description: "When the delivery was ingested"}
+  _source:     {type: VARCHAR,   nullable: false, allowed: [simulator, files], description: "source.kind that produced the row"}
+  event_date:  {type: DATE,      nullable: false, description: "Partition: the day of event_ts, one folder per day"}

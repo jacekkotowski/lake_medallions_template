@@ -1,0 +1,12 @@
+moment_id,moment_type,name,start_date,end_date
+c01,campaign,Winter sale,2025-01-15,2025-01-28
+c02,campaign,Spring launch,2025-03-10,2025-03-23
+c03,campaign,Loyalty week,2025-05-12,2025-05-18
+c04,campaign,Summer offer,2025-06-02,2025-06-15
+c05,campaign,Back to school,2025-09-01,2025-09-14
+c06,campaign,Black week,2025-11-24,2025-11-30
+c07,campaign,Christmas promo,2025-12-08,2025-12-21
+h01,holiday,Easter,2025-04-18,2025-04-21
+h02,holiday,May long weekend,2025-05-01,2025-05-04
+h03,holiday,Christmas,2025-12-24,2025-12-26
+s01,season,Summer holidays,2025-07-01,2025-08-31

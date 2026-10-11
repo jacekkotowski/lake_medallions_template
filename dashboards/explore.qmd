@@ -1,0 +1,51 @@
+---
+title: "Explore the training table"
+# perspectiveR (FINOS Perspective, WebAssembly): drag columns to group, split, filter and chart.
+# It loads its engine as an ES module at run time, so this page is NOT self-contained: it needs
+# its explore_files/ folder beside it and must be opened through a web server, e.g.
+#   quarto preview dashboards/explore.qmd
+# (see DECISIONS.md, "perspectiveR spike"). The linked drill-down is dashboard.qmd.
+format:
+  html:
+    page-layout: full
+    embed-resources: false
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| include: false
+source(here::here("R", "setup.R"), encoding = "UTF-8")
+con <- db_connect(cfg)
+views_register(con, cfg)
+
+# The most recent snapshot whose 30-day labels are known: one row per customer.
+last_observed <- tbl(con, "training_table") |>
+  filter(label_30d_observed == 1) |>
+  summarise(d = max(snapshot_date)) |>
+  pull(d)
+explore_rows <- tbl(con, "training_table") |>
+  filter(snapshot_date == last_observed) |>
+  select(customer_id, tier_rank, engagement_segment, tenure_days, days_since_last_active,
+         active_days_30d, events_per_active_day_30d, revenue_90d, avg_basket_90d,
+         days_since_tier_change, days_since_last_response, responses_lifetime, in_campaign,
+         churned_30d, revenue_next_30d) |>
+  collect()
+DBI::dbDisconnect(con)
+```
+
+Snapshot **`r last_observed`**: `r nrow(explore_rows)` customers, with their features on that day and
+what happened in the 30 days after it. It opens as churn rate by engagement segment and tier rank.
+Drag any column into *Group By*, *Split By* or *Filter*, or switch the chart type.
+
+```{r}
+perspectiveR::perspective(
+  explore_rows,
+  group_by   = "engagement_segment",
+  split_by   = "tier_rank",
+  columns    = c("churned_30d", "revenue_next_30d"),
+  aggregates = list(churned_30d = "avg", revenue_next_30d = "avg"),
+  height     = "750px")
+```

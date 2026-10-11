@@ -1,0 +1,58 @@
+/* Vendored unchanged from C:/R_PROJECTS/RD_Quarto_Example/styles.css (commit e05d323). Load-bearing:
+   without it every linked pair stacks full-width. See dashboards/CLAUDE.md. */
+
+body {
+  margin-right: 1%;
+  margin-left: 1%;
+}
+
+.container-fluid.crosstalk-bscols {
+  margin-left: 5px;
+  margin-right: 5px;
+  white-space: normal;
+}
+
+/* ------------------------------------------------------------------ *
+ * Bootstrap 3 -> 5 shim for crosstalk::bscols().
+ *
+ * bscols() emits Bootstrap 3 grid classes (col-xs-*). flexdashboard
+ * shipped Bootstrap 3, so the original dashboard laid out side by side.
+ * Quarto dashboards ship Bootstrap 5, which has no col-xs-* rules, so
+ * the columns collapse to full width and stack vertically.
+ *
+ * Quarto also tags everything `html-fill-item` (flex: 1 1 auto) and
+ * `html-fill-container` (display: flex; flex-direction: column), which
+ * overrides the grid, hence the !important flags below.
+ * ------------------------------------------------------------------ */
+.crosstalk-bscols > .row {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: wrap;
+  align-items: flex-start;
+}
+
+.crosstalk-bscols > .row > [class*="col-xs-"] {
+  flex-grow: 0 !important;
+  flex-shrink: 0 !important;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.crosstalk-bscols > .row > .col-xs-1  { flex-basis: 8.333333%  !important; max-width: 8.333333%; }
+.crosstalk-bscols > .row > .col-xs-2  { flex-basis: 16.666667% !important; max-width: 16.666667%; }
+.crosstalk-bscols > .row > .col-xs-3  { flex-basis: 25%        !important; max-width: 25%; }
+.crosstalk-bscols > .row > .col-xs-4  { flex-basis: 33.333333% !important; max-width: 33.333333%; }
+.crosstalk-bscols > .row > .col-xs-5  { flex-basis: 41.666667% !important; max-width: 41.666667%; }
+.crosstalk-bscols > .row > .col-xs-6  { flex-basis: 50%        !important; max-width: 50%; }
+.crosstalk-bscols > .row > .col-xs-7  { flex-basis: 58.333333% !important; max-width: 58.333333%; }
+.crosstalk-bscols > .row > .col-xs-8  { flex-basis: 66.666667% !important; max-width: 66.666667%; }
+.crosstalk-bscols > .row > .col-xs-9  { flex-basis: 75%        !important; max-width: 75%; }
+.crosstalk-bscols > .row > .col-xs-10 { flex-basis: 83.333333% !important; max-width: 83.333333%; }
+.crosstalk-bscols > .row > .col-xs-11 { flex-basis: 91.666667% !important; max-width: 91.666667%; }
+.crosstalk-bscols > .row > .col-xs-12 { flex-basis: 100%       !important; max-width: 100%; }
+
+/* Let the linked plot/table pair size itself rather than being squashed
+   into the dashboard's fill layout. */
+.card-body:has(.crosstalk-bscols) {
+  overflow: auto;
+}

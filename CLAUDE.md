@@ -1,21 +1,66 @@
-# CLAUDE.md — rules for the implementing model (Phase 2)
+# CLAUDE.md — working rules for this repository
 
-You are implementing `docs/00_architecture_plan.qmd`. Read it fully before touching any file.
-The plan is authoritative. You do not redesign; you implement and report.
+A lean medallion lake template: events → **bronze** → **silver** `customer_day` → **gold**
+behavioural features per customer × snapshot date → label views → Quarto dashboards and docs.
+R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the specification.
+`DECISIONS.md` logs every decision and deviation.
 
-## Working rules
-1. Follow the implementation order in plan §11. One step at a time. Tests green before the next step.
-2. Record every deviation, blocker, or API discovery in `progress.md` under "Decisions & findings" — never silently work around a plan instruction.
-3. Plain project, not a package: functions live in `R/*.R`, loaded by `source("R/00_setup.R")`. No `library()` calls inside function files; all in `00_setup.R`.
-4. Style: tidyverse idioms, named constants from `config/pipeline_config.yml` (never hard-code thresholds/paths/dates), roxygen-style headers on every function (`@param`, `@return`), surgical edits over rewrites.
-5. SQL: every non-trivial query is a file in `sql/` with named CTEs, one CTE per responsibility, comments explaining any of: `QUALIFY`, `FILTER (WHERE)`, `TRY_CAST`, `RANGE BETWEEN INTERVAL`, `LAG/LEAD`. Parameters via `glue::glue_sql` or `DBI::dbBind` — never string-paste user values.
-6. Engine boundary: duckplyr for scans/filters/aggregates with `prudence = "stingy"` through `lake_read()`; raw SQL for window frames with intervals, QUALIFY, ASOF, SCD2. All Parquet writes through `lake_write_days()` (DuckDB COPY TO). Never `arrow::write_dataset` in pipeline code.
-7. Determinism: no `random()` inside DuckDB queries that involve joins; use `hash()` of row keys. In R use `withr::with_seed` only in tests.
-8. Every runner script (`scripts/run_*.R`) must be runnable via `Rscript` from the project root and exit non-zero on failure.
-9. Do not add dependencies beyond: DBI, duckdb, duckplyr, dplyr, dbplyr, arrow, glue, yaml, here, lubridate, purrr, tibble, rlang, cli, future, furrr, odbc, testthat, withr, quarto. If you believe another is needed, write it in `progress.md` and stop that step.
-10. When a plan instruction cannot be executed as written (API missing, version mismatch), implement the fallback named in plan §13 if one exists; otherwise stop and record.
+## Where things live (one place each)
+| what | where |
+|---|---|
+| every path, date, threshold, setting | `config/config.yml` (loaded into `cfg` by `R/setup.R`) |
+| behavioural features (one row each, in 9 groups) | `config/features.csv` |
+| marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
+| dataset shapes + column meanings | `config/contracts/*.yml` |
+| non-trivial SQL | `sql/*.sql`, named CTEs |
+| the semantic layer (views used by everything downstream) | `sql/views.sql` |
+| compiled feature SQL + expanded catalog (generated) | `data/_meta/features_compiled.sql`, `data/_meta/feature_catalog.csv` |
+| run log | `data/_meta/runs.csv` |
 
-## Definition of done per step
-- Code + tests for the step exist and pass with `Rscript scripts/run_tests.R`.
-- `progress.md` checkbox ticked with date.
-- Any new function appears in the relevant `docs/0X_*.qmd` with a one-paragraph explanation and an inspectable example (small `collect()` on the simulator data).
+## Rules
+0. **Style: tidyverse.** Use dplyr, tidyr, purrr, tibble, readr, stringr, glue and the native pipe
+   `|>`. Avoid base `lapply`/`sapply`/`data.frame`/`read.csv`. Query the lake from R with dplyr +
+   dbplyr (`tbl(con, "customer_day")`), and use `show_query()` to see the SQL. Layer
+   transformations (silver, gold features, views, simulator) are `.sql` files, rule 4.
+1. Load with `source("R/setup.R")` from the project root. The pipeline's `library()` calls live
+   there only. `docs/_common.R` and `dashboards/dashboard.qmd` load their own extras on top.
+2. Never hard-code a path, date, threshold or column list in `R/` or `sql/`. It belongs in config.
+3. Every file starts with a header comment (purpose · inputs · outputs · called by). Every function
+   has a roxygen `@param` / `@return`. Keep files under ~200 lines (the simulator SQL is the
+   exception).
+4. SQL: one CTE per responsibility. Comment every use of `QUALIFY`, `FILTER (WHERE)`, `TRY_CAST`,
+   `LAG/LEAD`, `arg_max`, and hive partitioning. Pass values with `glue::glue_sql()`; never paste
+   user values into SQL.
+5. Writes to the lake go through `R/lake.R` only (DuckDB `COPY … PARTITION_BY`). One folder per
+   partition date; rewriting a date replaces only that folder.
+6. Features may only use silver rows with `activity_date <= snapshot_date`. The no-leakage test
+   guards this. Labels are views and are never materialised.
+7. Determinism: the simulator uses `hash(...)`, never `random()`. Use `withr::with_seed` in tests
+   only.
+8. Runners (`scripts/run_*.R`) run via `Rscript` from the project root and exit non-zero on failure.
+9. Dependencies:
+   - pipeline: DBI, duckdb, dplyr, dbplyr, tidyr, purrr, tibble, readr, stringr, glue, yaml, here,
+     cli;
+   - tests and docs: testthat, withr, quarto, ggplot2 and knitr (docs charts and tables);
+   - dashboards only: ggplot2, crosstalk, plotly, reactable, reactablefmtr, htmltools; plus
+     perspectiveR for `dashboards/explore.qmd` and rvest/jsonlite/rmarkdown for its render check.
+
+   Anything else needs a `DECISIONS.md` entry first.
+10. `archive/` is read-only reference (the v1 casino project). Don't edit it, source it, or copy
+    code from it without a `DECISIONS.md` entry.
+11. Work on a branch; never push or merge into `main` without the user.
+
+## Verify
+- `Rscript scripts/run_tests.R`: the whole suite, about a minute.
+- `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
+  features, SQL or config.
+- After changing `config/features.csv`, read `data/_meta/features_compiled.sql` to see exactly what
+  runs.
+- `Rscript scripts/render_dashboard.R`: done only when every check prints PASS. Dashboard rules
+  and gotchas are in `dashboards/CLAUDE.md`.
+- `quarto render docs/`: the teaching site.
+
+## Skills
+`add-feature`, `adapt-to-new-domain` and `run-and-debug` are for the lake.
+`linked-widget-pair` and `productionize-dashboard` are copied from RD_Quarto_Example and cover the
+dashboard.

@@ -1,27 +1,27 @@
 project:
   type: website
   output-dir: _site
+
 website:
-  title: "RD_lake_medallions"
+  title: "Lake template"
   sidebar:
+    style: docked
     contents:
       - index.qmd
-      - 08_adapting.qmd
       - 01_bronze.qmd
       - 02_silver.qmd
       - 03_gold.qmd
-      - 04_feature_spec_pattern.qmd
-      - 05_incremental_logic.qmd
-      - 06_skills_inventory.qmd
-      - 07_runbook.qmd
-      - 00_architecture_plan.qmd
+      - 04_dashboards.qmd
+      - 05_adapt.qmd
+
 format:
   html:
     theme: cosmo
     toc: true
-    number-sections: true
     code-fold: show
-    df-print: paged
+    code-tools: false
+    df-print: kable
+
 execute:
   echo: true
   warning: false

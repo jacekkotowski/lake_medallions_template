@@ -1,0 +1,94 @@
+---
+title: "Dashboards: from the lake to a linked, offline report"
+---
+
+```{r}
+#| include: false
+source("_common.R")
+suppressPackageStartupMessages({
+  library(crosstalk); library(plotly); library(reactable); library(reactablefmtr); library(htmltools)
+})
+source(here::here("dashboards", "R", "dashboard.R"), encoding = "UTF-8")
+demo <- demo_lake()
+```
+
+```{r}
+#| echo: false
+# The Bootstrap 3 -> 5 shim that keeps a linked table and chart side by side (see dashboards/CLAUDE.md)
+htmltools::includeCSS(here::here("dashboards", "styles.css"))
+```
+
+The lake ends in views (`training_table`, …). A dashboard is one more consumer of those views.
+This template uses the **drill-down pattern** of the RD_Quarto_Example project. Its machinery
+(`dashboards/R/dashboard.R`, `styles.css`, `check_render.R`) is copied unchanged, so the two
+projects share one pattern. `dashboards/CLAUDE.md` has the rules and gotchas.
+
+```bash
+Rscript scripts/render_dashboard.R    # render dashboards/dashboard.html, then verify it
+```
+
+## What it shows
+
+One file, opened by double-click, offline:
+
+* **Pages per tier** (basic, plus, premium), **tabs per engagement segment** (new, active, cooling,
+  lapsing). Every level opens on a **Total**: the whole branch before it splits.
+* In every tab, a **table and a chart linked both ways**: weekly revenue, sized and coloured by
+  the number of customers. Drag a box on the chart and the table filters to those weeks. Tick
+  rows in the table and their points light up.
+* A **Lake** page (rows per layer, last pipeline steps) and an **About** page.
+
+## The data behind it: aggregated in DuckDB first
+
+crosstalk embeds every row it is given in the HTML, so the read chunk aggregates to the reporting
+grain (week × tier × segment) **inside DuckDB** before anything leaves the lake:
+
+```{r}
+weekly <- tbl(demo$con, "training_table") |>
+  group_by(Week = snapshot_date, tier_rank, Segment = engagement_segment) |>
+  summarise(Customers = n(),
+            Revenue   = sum(revenue_7d, na.rm = TRUE),
+            Churned   = sum(churned_30d, na.rm = TRUE),
+            Observed  = sum(label_30d_observed, na.rm = TRUE),
+            .groups = "drop")
+weekly |> show_query()
+```
+
+Every measure is **additive**: each customer sits in exactly one tier and one segment on a Sunday,
+so a Total is the sum of its tabs. A churn *rate* is not additive. It is computed after aggregation
+from `Churned / Observed` (the `derive` setting), never summed.
+
+## One pair, live
+
+This is the Total node of the demo lake (500 customers) built with the same function the dashboard
+calls for every tab, `linked_table_plot()`. Try brushing it:
+
+```{r}
+weekly |>
+  collect() |>
+  mutate(across(c(Customers, Revenue, Churned, Observed), as.numeric),
+         Period = format(Week, "%Y-%m-%d")) |>
+  linked_table_plot(x = "Week", y = "Revenue", size = "Customers", colour = "Customers",
+                    tooltip = "Period", hide = c("Week", "Observed", "tier_rank", "Segment"),
+                    measures = c("Revenue", "Customers", "Churned", "Observed"),
+                    derive = \(df) mutate(df, ChurnPct = round(100 * Churned / na_if(Observed, 0), 1)))
+```
+
+## Change it
+
+| you want | edit (in `dashboards/dashboard.qmd`) |
+|---|---|
+| another hierarchy (e.g. tier → segment → channel) | `categories`, plus the column in the read chunk's `group_by()` |
+| another measure on the y axis | `y_var`, plus the measure in `measures` and the read chunk |
+| bars instead of bubbles | `panel_builder <- linked_table_bar` |
+| a second report from the same template | a small R file passed as `Rscript scripts/render_dashboard.R my_config.R` |
+
+After any change, `render_dashboard.R` must print all PASS. Then brush once in a browser: the
+JSON cannot show whether linking works.
+
+## A self-service explorer (optional)
+
+`dashboards/explore.qmd` puts one snapshot of `training_table` into **perspectiveR** (FINOS
+Perspective): drag columns to group, split, filter and chart, with nothing pre-built. It cannot
+travel as one file and must be opened through a server (`quarto preview dashboards/explore.qmd`).
+`dashboards/CLAUDE.md` records how that was tested.

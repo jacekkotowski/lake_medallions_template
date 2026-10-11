@@ -1,0 +1,80 @@
+# config.yml — every path, date, threshold and setting of the template.
+# Loaded by R/setup.R into `cfg`. Never hard-code any of these values in R/ or sql/.
+
+project: lake_medallions_template
+
+paths:
+  lake: data/lake          # bronze/ silver/ gold/ — Parquet, one folder per partition date
+  meta: data/_meta         # runs.csv, feature_catalog.csv, features_compiled.sql
+  landing: data/landing    # source.kind = files: drop event exports here
+
+period:
+  start: "2025-01-01"      # first day a full rebuild loads
+  end: "2025-12-31"        # last closed day; null = yesterday (production). Fixed here so the
+                           # simulator, docs and dashboards are reproducible.
+
+source:
+  kind: simulator          # simulator | files
+  files_glob: "events_*.csv"   # source.kind = files: CSV or Parquet with the bronze source columns,
+                               # relative to paths.landing
+
+simulator:                 # deterministic: every draw is hash(customer, day, name) — never random()
+  n_customers: 2000
+  first_customer_id: 100001
+  join_window_days: 240          # customers start on period.start + [0, join_window_days)
+  churner_lifetime_days: [30, 150]
+  tier_change_share: 0.4         # chance of each of 3 possible tier changes per customer
+  contact_share: 0.5             # share of eligible customers contacted when a campaign starts
+  response_boost: 1.6            # activity multiplier for campaign responders while it runs
+  moment_effect:                 # activity multiplier on days inside a calendar moment
+    holiday: 1.5
+    season: 0.8
+  refund_share: 0.04             # share of purchases followed by a refund
+  support_share: 0.03            # share of active days with a support contact
+  duplicate_share: 0.01          # share of events delivered twice (silver must deduplicate)
+  dirty_amount_share: 0.01       # share of purchases with a NULL or negative amount (silver cleans)
+  channels: {web: 0.45, app: 0.40, store: 0.15}   # customer event channels; contacts use email
+  profiles:   # assigned by customer index modulo 5, in this order
+    # p_active: daily activity probability (Mon–Thu); p_weekend: Fri–Sun; extra_events: max extra
+    # events on an active day; p_buy: purchase probability on an active day; basket: mean amount;
+    # p_response: chance to respond to a campaign contact; start_tier: rank in `tiers` (1 = lowest)
+    loyal:       {p_active: 0.35, p_weekend: 0.35, extra_events: 3, p_buy: 0.50, basket: 60,  p_response: 0.30, start_tier: 2}
+    occasional:  {p_active: 0.07, p_weekend: 0.10, extra_events: 1, p_buy: 0.40, basket: 40,  p_response: 0.10, start_tier: 1}
+    weekend:     {p_active: 0.03, p_weekend: 0.55, extra_events: 2, p_buy: 0.45, basket: 50,  p_response: 0.15, start_tier: 1}
+    big_spender: {p_active: 0.20, p_weekend: 0.25, extra_events: 4, p_buy: 0.70, basket: 400, p_response: 0.20, start_tier: 3}
+    churner:     {p_active: 0.25, p_weekend: 0.25, extra_events: 2, p_buy: 0.40, basket: 50,  p_response: 0.05, start_tier: 1}
+
+tiers: [basic, plus, premium]    # ordered low -> high; tier_rank = position (1 = lowest)
+
+calendar_file: config/calendar.csv   # marketing moments: campaigns, holidays, seasons
+
+thresholds:
+  high_intensity_events: 4   # a day with at least this many customer events is "high intensity"
+  big_spend_day: 250         # a day with at least this much revenue is a "big spend" day
+
+snapshots:
+  cadence: week              # week (Sundays) | month (month ends) | day
+  max_days_inactive: 180     # population on S: first active <= S and last active >= S - this
+
+features:
+  spec_file: config/features.csv
+  groups:                    # every feature belongs to one group; this order is the catalog order
+    lifecycle: How long have we known the customer?
+    recency:   How long since they last did something?
+    frequency: How often are they active?
+    intensity: How much do they do per active day?
+    monetary:  How much value do they bring?
+    trend:     Are they speeding up or slowing down?
+    category:  Where are they on the tier ladder, and since when?
+    marketing: How do they react to our marketing?
+    moments:   What is happening on the calendar?
+
+labels:
+  horizons_days: [30, 90]    # churned_{h}d, revenue_next_{h}d, label_{h}d_observed
+
+dashboard:
+  drilldown_customers: 200   # hash-sampled customers embedded in the drilldown
+  max_html_mb: 10            # render check fails above this size
+
+engine:
+  threads: null              # null = DuckDB default (all cores)

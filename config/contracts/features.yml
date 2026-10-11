@@ -1,0 +1,9 @@
+# Gold features: aggregation 2 — one row per customer per snapshot date. The feature columns come from
+# config/features.csv and are passed to contract_check() as required columns (see R/gold.R).
+dataset: features
+layer: gold
+grain: one row per customer per snapshot date, for the customers in the population on that date
+key: [snapshot_date, customer_id]
+columns:
+  snapshot_date: {type: DATE,   nullable: false, description: "As-of date (partition): every feature uses only days up to and including it"}
+  customer_id:   {type: BIGINT, nullable: false, description: "The customer"}

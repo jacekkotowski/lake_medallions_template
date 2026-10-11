@@ -1,0 +1,123 @@
+---
+title: "Gold — backward, forward, state"
+---
+
+Gold is where the modelling table is built. It is split into three datasets because they change
+at three different speeds (plan §3.4):
+
+| dataset | one row per | contains | rewritten |
+|---|---|---|---|
+| `features_backward` | player × visit day | silver columns + every feature that uses only data up to that day | once, for its own day |
+| `features_forward` | player × visit day | what happened *after* the day: next visit, forward sums, churn labels | every day while the row is still *open* (the last 90 days) |
+| `player_state` | player | running totals that let the daily run extend history features by one day | every day, completely |
+
+`features_backward` and `player_state` are explained in [Adding a feature](04_feature_spec_pattern.qmd)
+and [Incremental correctness](05_incremental_logic.qmd). This page covers the forward side:
+labels, right-censoring, and the joined view you train on.
+
+```{r}
+#| label: setup
+here::i_am("docs/03_gold.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
+source(here::here("R", "00_setup.R"))
+demo_cfg <- cfg
+demo_root <- normalizePath(file.path(tempdir(), "gold_demo"), winslash = "/", mustWork = FALSE)
+unlink(demo_root, recursive = TRUE)
+demo_cfg$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths,
+                             ~ file.path(demo_root, .x))
+demo_cfg$source$kind <- "simulator"
+demo_cfg$source$simulator$n_players <- 200
+demo_cfg$period$start <- Sys.Date() - 200
+end_day <- Sys.Date() - 1
+invisible(pipeline_full_rebuild(demo_cfg, spec, end_day = end_day, workers = 1))
+con <- lake_connect(demo_cfg)
+```
+
+## Forward features and churn labels
+
+**`gold_build_forward(con, cfg, spec, mode, day)`** runs `sql/gold_forward.sql`. For every visit day
+it looks *ahead* from silver:
+
+* `next_visit_date`, `days_to_next_visit`: the next visit, if it comes within H_MAX = 90 days.
+* `<name>_<h>d_after`: forward sums declared as spec rows with `direction = after`
+  (`bet_30d_after`, `visits_30d_after`; class C). Like every feature, adding one means adding a row.
+* `churn_<h>d` for each horizon in `labels.horizons_days` of the config (30, 60, 90): 1 when the
+  player does not come back within h days, 0 when they do.
+* `label_<h>d_observed` and `label_final_flag`: whether the label can be trusted yet (see below).
+
+Each of these is a small template in `sql/families/` (`rolling_sum__after.sql`,
+`churn_label.sql`, `label_observed.sql`). **`gold_forward_sql()`** fills them without running
+anything, so the query can be read or previewed with `sql_preview_cte()`:
+
+```{r}
+#| label: forward-sql
+sql <- gold_forward_sql(con, demo_cfg, spec, end_day - 120, end_day, obs_end = end_day)
+sql_preview_cte(con, sql, "forward", n = 5) |>
+  dplyr::select(int_global_id_gosc, hazard_date, next_visit_date, bet_30d_after, churn_30d, churn_90d, label_final_flag)
+```
+
+## Right-censoring: open rows and final rows
+
+On the morning of D we know what happened up to T = D − 1, and nothing after. A visit on day t
+has a known 30-day label only if t + 30 ≤ T. Before that, "no visit yet" could still become "came
+back on day 29". Reporting it as churn would be a lie, so the label is **NULL until its horizon
+has passed**. `label_<h>d_observed` says which labels are known. A row is **final**
+(`label_final_flag = 1`) once its longest horizon has passed, and after that nothing can change
+it.
+
+The table below counts, for a few days in the last 120, how many rows have each label known. Recent days
+have none, and the 30-day label becomes known 30 days back, the 90-day label 90 days back:
+
+```{r}
+#| label: censoring
+lake_read(demo_cfg, "gold_forward") |>
+  dplyr::filter(hazard_date > !!(end_day - 120)) |>
+  dplyr::mutate(days_ago = as.integer(!!end_day - hazard_date)) |>
+  dplyr::summarise(rows = dplyr::n(),
+                   known_30d = sum(label_30d_observed), known_90d = sum(label_90d_observed),
+                   churn_30d_rate = mean(churn_30d, na.rm = TRUE), .by = days_ago) |>
+  dplyr::arrange(days_ago) |>
+  dplyr::collect() |>
+  dplyr::filter(days_ago %in% c(0, 15, 29, 30, 31, 60, 89, 90, 91, 119))
+```
+
+This is also why the daily run rewrites exactly [T − 90, T] and nothing older. Rows older than
+that were already final at yesterday's run. `forward_open_days(T, h_max)` gives the window.
+`next_visit_date` only looks 90 days ahead for the same reason: a return after 150 days would only
+show up in a rebuild long after the row became final. It would make a rebuilt lake differ from the
+daily one, so it is left out of both.
+
+## The modelling view
+
+**`gold_register_views(con, cfg)`** creates the temp view `gold_player_day_features` on a
+connection (`sql/gold_views.sql`): `features_backward LEFT JOIN features_forward` on player and day.
+Use the backward columns as model inputs and one label as the target, and keep only rows whose
+label is observed. Forward sums describe the future, so they can serve as targets but never as
+inputs.
+
+```{r}
+#| label: view
+gold_register_views(con, demo_cfg)
+run_sql(con, "
+  SELECT churn_30d,
+         count(*)                       AS rows,
+         round(avg(visits_30d_before), 2) AS avg_visits_30d_before,
+         round(avg(days_since_prev_visit), 1) AS avg_days_since_prev_visit,
+         round(avg(ltv_bet_before), 0)  AS avg_ltv_bet_before
+  FROM gold_player_day_features
+  WHERE label_30d_observed = 1
+  GROUP BY churn_30d ORDER BY churn_30d", fetch = TRUE)
+```
+
+Read this table with the simulator in mind. Its `churner` profile plays normally and then stops
+abruptly at a random lifetime, so the last 30 days before churning look like any other month:
+visits and gaps barely differ between the two groups. What does separate them is lifetime value,
+because churners stop early and have had less time to build it up. Real players usually fade out
+more gradually, and that is the pattern the rolling features (`visits_30d_before`,
+`bet_amt_day_ma30` against `ma90`, `days_since_prev_visit`) are there to pick up. Run the same query
+on real data before choosing features.
+
+```{r}
+#| label: teardown
+lake_disconnect(con)
+unlink(demo_root, recursive = TRUE)
+```

@@ -1,75 +1,84 @@
-# RD_lake_medallions
+# Lake medallions — a template for behavioural features
 
-A local medallion data lake (Bronze → Silver → Gold) for behavioural feature engineering on casino
-gameplay facts. R + DuckDB + Parquet, no cloud, no package — a plain RStudio project meant to be
-audited, copied and adapted as a template.
+A small, complete, teachable template that turns an **event stream** into **one row per
+customer per date**: behaviour up to that date, grouped into nine kinds of features, and honest
+labels for what happened afterwards. Plain R + DuckDB + Parquet, no server, no cloud. Every query is
+a readable SQL file, and a one-minute test suite proves the important properties.
 
-It turns hourly gameplay rows into a modelling table: one row per player per day, with backward
-features (lags, rolling sums and averages, lifetime totals, days since events, VIP flags), forward
-features and right-censored churn labels. A full rebuild and a one-day incremental run produce
-**identical** results — that equality is the property the test suite exists to defend.
+The example is a neutral business: customers who visit, buy, get contacted by marketing and move
+between tiers. The same shape fits subscriptions, retail, gaming, telecoms, health services and
+B2B usage. `docs/05_adapt.qmd` shows what to change.
 
-## New here?
-
-* **Just want to run it:** `docs/index.qmd` ("Start here") — five commands, what each one does, and
-  where to look when something breaks.
-* **What happens next:** `ROADMAP.md` — going live on real data, modelling, operations, known debts.
-* **Deciding whether to copy the approach, or adapting it to another business:**
-  `docs/08_adapting.qmd` — what problem it solves, which design decisions carry the weight, a table
-  of "you want to change X → edit Y", and where the approach stops.
+```
+source (simulator | files) -> BRONZE events -> SILVER customer_day -> GOLD features per snapshot -> views (labels, training_table)
+                                  as delivered    aggregation 1:        aggregation 2: days <= S        -> dashboards, docs, models
+                                                  events -> day         -> customer x snapshot S
+```
 
 ## Quick start
 
-```r
-Rscript scripts/run_full_rebuild.R    # simulator data by default: ~8 months, 5000 players
-Rscript scripts/run_daily.R           # every morning: processes yesterday
-Rscript scripts/run_reconcile.R       # monthly: full path vs incremental on a 5 % sample
-Rscript scripts/run_tests.R           # 319 expectations (~17 min)
-quarto render docs/                   # the documentation website
+```bash
+Rscript scripts/run_rebuild.R        # a year of simulated data, 2 000 customers: ~10 s
+Rscript scripts/run_tests.R          # about a minute
+Rscript scripts/render_dashboard.R   # dashboards/dashboard.html, verified
+quarto render docs/                  # the teaching site (docs/_site/index.html)
 ```
 
-Nothing needs a database server: `source.kind: simulator` generates deterministic synthetic data.
-Point it at SQL Server by filling `source.mssql` in the config (see the runbook).
+```r
+source("R/setup.R")
+con <- db_connect(cfg)
+views_register(con, cfg)
+tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(engagement_segment, churned_30d)
+```
+
+## The behavioural layer: 47 features in nine groups
+
+Every feature is one row of `config/features.csv`, compiled to one SQL aggregate over the
+customer's days **up to the snapshot date only** (a test proves nothing later leaks in).
+
+| group | question | examples |
+|---|---|---|
+| lifecycle | how long have we known them? | `tenure_days`, `days_to_tenure_anniversary`, `engagement_segment` |
+| recency | how long since they last did X? | `days_since_last_active`, `days_since_last_purchase` |
+| frequency | how often? | `active_days_{7,30,90}d`, `avg_days_between_active` |
+| intensity | how much per active day? | `events_per_active_day_30d`, `high_intensity_days_30d` |
+| monetary | how much value? | `revenue_{7,30,90}d`, `avg_basket_90d` |
+| trend | speeding up or slowing down? | `revenue_trend_30_90`, `activity_trend_7_30` |
+| category | where on the tier ladder, since when? | `tier_rank`, `days_since_tier_upgrade`, `active_days_since_tier_change` |
+| marketing | how do they react to our actions? | `days_since_last_response`, `response_rate_lifetime` |
+| moments | what is on the calendar? | `in_campaign`, `days_to_next_campaign` |
+
+Labels (`churned_{h}d`, `revenue_next_{h}d`) are views with an explicit `label_{h}d_observed`
+flag. They are NULL, never 0, until the horizon has passed.
 
 ## What is where
 
 | | |
 |---|---|
-| `config/pipeline_config.yml` | paths, period, source, thresholds, VIP order, label horizons, engine settings |
-| `config/feature_spec.csv` | **one row per feature** — adding a feature means adding a row |
-| `config/contracts/*.yml` | the shape of every dataset (columns, types, ranges, keys) |
-| `R/` | pipeline functions, sourced by `R/00_setup.R` (no package) |
-| `sql/` | every non-trivial query, with named CTEs and comments; `sql/families/` = one file per feature family |
-| `scripts/` | `run_full_rebuild.R`, `run_daily.R`, `run_reconcile.R`, `run_tests.R` |
-| `tests/testthat/` | the suite, including full-rebuild == incremental over a simulated year |
-| `docs/` | the Quarto site — start at `index.qmd`; `00_architecture_plan.qmd` is the original design |
-| `data/` (git-ignored) | the lake: `lake/{bronze,silver,gold}`, `_meta/` (batch log, run log, reconcile diffs, feature catalog) |
-| `.claude/skills/` | task guides: add a feature, add a silver column, onboard a source, operate, implement a step |
-| `progress.md` | what was built when, and **every deviation from the plan with its reason** |
+| `config/config.yml` | every path, date, threshold and setting |
+| `config/features.csv` | one row per feature |
+| `config/calendar.csv` | marketing moments: campaigns, holidays, seasons |
+| `config/contracts/*.yml` | shape and meaning of every dataset, checked on every write |
+| `R/` | the pipeline, loaded by `source("R/setup.R")` |
+| `sql/` | every transformation, one named CTE per step |
+| `scripts/` | `run_rebuild.R`, `run_daily.R`, `run_tests.R`, `render_dashboard.R` |
+| `tests/testthat/` | 88 expectations, including a hand-computed 3-customer fixture |
+| `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example) and a perspectiveR explorer |
+| `docs/` | the teaching site: Start here, Bronze, Silver, Gold, Dashboards, Adapt & grow |
+| `.claude/skills/` | add-feature, adapt-to-new-domain, run-and-debug, and the two dashboard skills |
+| `archive/casino_v1/` | the original casino project this was distilled from (read-only; tag `casino-v1` runs it) |
+| `PLAN.md`, `DECISIONS.md` | the specification, and every decision with its reason |
 
-## The three gold datasets
+## Numbers (default simulator, this laptop)
 
-| dataset | row | rewritten | holds |
-|---|---|---|---|
-| `features_backward` | player × visit day | once, on its day | everything knowable up to that day |
-| `features_forward` | player × visit day | daily, for the last 90 days | next visit, forward sums, churn labels (NULL until observed) |
-| `player_state` | player | daily, fully | running totals that let the daily run extend history features by one day |
-
-`gold_register_views(con, cfg)` registers `gold_player_day_features`, the two feature datasets
-joined — the modelling table.
-
-## Extending it
-
-* **A new feature**: add a row to `config/feature_spec.csv` (see `docs/04_feature_spec_pattern.qmd`).
-* **A new day-level measure**: add it to a CTE of `sql/silver_player_day.sql` and to the silver contract.
-* **A different source**: implement `source_fetch_hourly()` for it; the bronze contract is the interface.
-
-After any of these, run the tests, and run a full rebuild when the change affects history
-(`docs/07_runbook.qmd` lists exactly when).
+A full rebuild takes 9 s: 291 245 events → 100 872 customer-days → 68 061 customer-snapshots ×
+47 features. The lake is 14 MB on disk. The dashboard has 16 linked pairs in 7.7 MB, one offline
+file.
 
 ## Status
 
-Phase 2 complete: steps 1–12 of the plan. 319 tests green (13 files, ≈ 17 min) and the documentation
-site renders (10 pages). The SQL Server connector is tested statically and over real ODBC (through the
-DuckDB ODBC driver); it has not yet run against a live SQL Server — the runbook has that smoke test.
-`progress.md` records every deviation from the plan and why.
+The pipeline, tests, docs and dashboard are complete and verified. Brushing was tested in Chrome
+in both directions.
+
+Next steps live in `docs/05_adapt.qmd` ("What to build next"): a model, a live BI server
+(Shaper), and incremental state for very large histories.

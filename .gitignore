@@ -1,15 +1,32 @@
-.Rproj.user
+# R / RStudio
+.Rproj.user/
 .Rhistory
 .RData
 .Ruserdata
-data/lake/
-data/_meta/
-!data/lake/*/.gitkeep
-!data/_meta/.gitkeep
+renv/library/
+
+# The lake, landing zone and run metadata are build output (scripts/run_rebuild.R recreates them)
+data/
+
+# The v1 lake, moved into the archive (210 MB; regenerable from tag casino-v1)
+archive/casino_v1/data/
+
+# Scheduler logs
 logs/*.log
+
+# Quarto build output
 docs/_site/
 docs/.quarto/
 docs/*_files/
-renv/library/
 docs/*.rmarkdown
+docs/_freeze/
+dashboards/*.html
+dashboards/*_files/
+dashboards/.quarto/
+**/*.quarto_ipynb
+
+# Local scratch
 execute01.txt
+
+# Personal Claude Code settings (machine-specific paths)
+.claude/settings.local.json

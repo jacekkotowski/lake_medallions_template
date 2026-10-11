@@ -1,0 +1,190 @@
+---
+# The drill-down pattern of RD_Quarto_Example, pointed at the lake's gold layer.
+# No `title:` here on purpose - it comes from report_title in the config chunk
+# (title_markup() in R/dashboard.R); a title set here would win over it.
+format:
+  dashboard:
+    orientation: rows
+    scrolling: true
+    css: styles.css
+    # Inline styles.css and every htmlwidget library: one file, opens offline.
+    embed-resources: true
+params:
+  # An R file sourced at the end of the config chunk, overriding any value set
+  # there - one template, several reports:
+  #   quarto render dashboards/dashboard.qmd -P config:path/to/config.R
+  config: ""
+---
+
+```{r}
+#| label: setup
+#| include: false
+
+# The lake: cfg, the pipeline functions and the views (training_table, ...).
+source(here::here("R", "setup.R"), encoding = "UTF-8")
+
+# The dashboard's own packages - kept out of R/setup.R so the pipeline does not
+# depend on them - and the vendored machinery: aggregate_by_key(),
+# linked_table_plot(), dashboard_markup(), ... (see dashboards/CLAUDE.md).
+suppressPackageStartupMessages({
+  library(ggplot2)
+  library(crosstalk)
+  library(plotly)
+  library(reactable)
+  library(reactablefmtr)
+  library(htmltools)
+})
+source(here::here("dashboards", "R", "dashboard.R"), encoding = "UTF-8")
+
+theme_set(theme_bw() + theme(panel.grid = element_line(colour = "grey80")))
+```
+
+```{r}
+#| label: config
+#| include: false
+
+report_title <- "Customer behaviour"
+
+# Order = outermost to innermost: Pages per tier, tabs per engagement segment.
+# Both come from gold features (tier_rank, engagement_segment), so adding a
+# level is one more column here - for example a channel or a region feature.
+categories <- c("Tier", "Segment")
+
+# Page and tab order, decided once: tiers low -> high as in config `tiers`,
+# segments in lifecycle order.
+order_categories <- \(df) df |>
+  mutate(Tier    = factor(Tier, levels = unlist(cfg$tiers)),
+         Segment = factor(Segment, levels = c("new", "active", "cooling", "lapsing")))
+
+# Everything the rows need before they meet the contract in the prepare chunk.
+# Week is a real Date (the snapshot Sunday); Period is the same instant as text
+# for the table and the tooltip.
+prepare_data <- \(df) df |> mutate(Period = format(Week, "%Y-%m-%d"))
+
+# One bubble per week: revenue of the 7 days up to that Sunday, sized and
+# coloured by the number of customers (ggplotly drops the size legend; the
+# colour bar is the reader's key).
+x_var       <- "Week"
+y_var       <- "Revenue"
+size_var    <- "Customers"
+colour_var  <- "Customers"
+tooltip_var <- "Period"
+
+# ADDITIVE measures only: each customer sits in exactly one tier and segment on
+# a Sunday, so customers, revenue, churned and observed all add up across tabs.
+# A churn RATE does not - it is derived after aggregation from the additive
+# numerator (Churned) and denominator (Observed: 30-day labels already known).
+measures    <- c("Revenue", "Customers", "Churned", "Observed")
+derive      <- \(df) df |>
+  mutate(ChurnPct           = round(100 * Churned / na_if(Observed, 0), 1),
+         RevenuePerCustomer = round(Revenue / Customers, 1))
+hide_vars   <- c("Week", "Observed")
+
+bar_max       <- NULL                 # data bars scaled per tab
+panel_builder <- linked_table_plot    # or linked_table_bar
+panel_style   <- panel_style_default
+debug_markup  <- FALSE
+
+if (nzchar(params$config)) source(params$config, local = TRUE)
+```
+
+```{r}
+#| label: read
+#| include: false
+
+# The lake via its views, aggregated IN DUCKDB to the reporting grain (week x
+# tier x segment) before anything is embedded: crosstalk ships every row it is
+# given inside the HTML, so only aggregates leave the lake.
+con <- db_connect(cfg)
+views_register(con, cfg)
+dashboard_data <- tbl(con, "training_table") |>
+  group_by(Week = snapshot_date, tier_rank, Segment = engagement_segment) |>
+  summarise(Customers = n(),
+            Revenue   = sum(revenue_7d, na.rm = TRUE),
+            Churned   = sum(churned_30d, na.rm = TRUE),
+            Observed  = sum(label_30d_observed, na.rm = TRUE),
+            .groups = "drop") |>
+  collect() |>
+  mutate(Tier = unlist(cfg$tiers)[tier_rank], .keep = "unused") |>
+  mutate(across(c(Customers, Revenue, Churned, Observed), as.numeric))
+
+# For the Lake page: what each aggregation step turns into what.
+lake_funnel <- tribble(
+  ~layer, ~dataset, ~`one row per`,
+  "bronze", "events", "delivered event",
+  "silver", "customer_day", "customer x day",
+  "gold", "features", "customer x snapshot") |>
+  mutate(rows = map_dbl(dataset, \(d) tbl(con, d) |> count() |> pull(n)))
+lake_runs <- tbl(con, "runs") |> collect() |> slice_tail(n = 8)
+DBI::dbDisconnect(con)
+```
+
+```{r}
+#| label: prepare
+#| include: false
+
+# THE CONTRACT. After this chunk `dashboard_data` must have every `categories`
+# column complete, as a factor; `x_var` as Date; every `measures` column
+# numeric; the `tooltip_var` column. validate_input() names the column if not.
+dashboard_data <- dashboard_data |>
+  prepare_data() |>
+  order_categories() |>
+  validate_input(categories, measures, x_var)
+```
+
+```{r}
+#| label: build
+#| include: false
+
+# One widget pair per NODE of the tree (each prefix of `categories`): the grand
+# total, one per tier, one per tier x segment. Unchanged from the pattern.
+nodes <- seq(0, length(categories)) |>
+  map(\(n) {
+    grouped <- dashboard_data |> group_by(across(all_of(head(categories, n))))
+    group_keys(grouped) |> mutate(.df = suppressWarnings(group_split(grouped)))
+  }) |>
+  list_rbind() |>
+  mutate(.node = row_number())
+
+panels <- nodes$.df |>
+  map(panel_builder,
+      x = x_var, y = y_var, size = size_var, colour = colour_var,
+      tooltip = tooltip_var, hide = hide_vars, bar_max = bar_max,
+      measures = measures, derive = derive, style = panel_style)
+
+markup <- nodes |>
+  select(-.df) |>
+  dashboard_markup(categories, widgets = "panels")
+
+stamp <- sprintf("*Snapshots through %s &nbsp;·&nbsp; rendered %s*",
+                 max(dashboard_data[[tooltip_var]]), format(Sys.Date(), "%Y-%m-%d"))
+markup <- append(markup, stamp, after = which(str_starts(markup, "\n# "))[1])
+
+# A static page about the lake itself. Plain kable tables, not htmlwidgets, so
+# dashboards/check_render.R still finds exactly one linked pair per node.
+lake_markup <- c(
+  "", "# Lake", "",
+  '::: {.card title="From events to features: the two aggregations"}', "",
+  "```{r}", "knitr::kable(lake_funnel, format.args = list(big.mark = ','))", "```", "", ":::", "",
+  '::: {.card title="Last pipeline steps (data/_meta/runs.csv)"}', "",
+  "```{r}", "knitr::kable(lake_runs)", "```", "", ":::", "")
+
+markup <- c(title_markup(report_title),
+            markup,
+            lake_markup,
+            about_markup(categories, y_var, tooltip_var %||% x_var, stamp))
+
+if (debug_markup) {
+  dir.create("generated", showWarnings = FALSE)
+  write_lines(markup, "generated/dashboard_markup.md")
+}
+```
+
+```{r}
+#| label: render-tree
+#| output: asis
+#| echo: false
+
+# The generated markup is knitted as if it had been typed into this document.
+knitr::knit(text = paste(markup, collapse = "\n"), quiet = TRUE) |> cat()
+```

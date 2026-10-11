@@ -1,123 +1,185 @@
 ---
-title: "Gold — backward, forward, state"
+title: "Gold: aggregation 2 — the behavioural layer"
 ---
 
-Gold is where the modelling table is built. It is split into three datasets because they change
-at three different speeds (plan §3.4):
-
-| dataset | one row per | contains | rewritten |
-|---|---|---|---|
-| `features_backward` | player × visit day | silver columns + every feature that uses only data up to that day | once, for its own day |
-| `features_forward` | player × visit day | what happened *after* the day: next visit, forward sums, churn labels | every day while the row is still *open* (the last 90 days) |
-| `player_state` | player | running totals that let the daily run extend history features by one day | every day, completely |
-
-`features_backward` and `player_state` are explained in [Adding a feature](04_feature_spec_pattern.qmd)
-and [Incremental correctness](05_incremental_logic.qmd). This page covers the forward side:
-labels, right-censoring, and the joined view you train on.
-
 ```{r}
-#| label: setup
-here::i_am("docs/03_gold.qmd")   # docs/_quarto.yml would otherwise make docs/ the here() root
-source(here::here("R", "00_setup.R"))
-demo_cfg <- cfg
-demo_root <- normalizePath(file.path(tempdir(), "gold_demo"), winslash = "/", mustWork = FALSE)
-unlink(demo_root, recursive = TRUE)
-demo_cfg$paths <- purrr::map(yaml::read_yaml(here::here("config", "pipeline_config.yml"))$paths,
-                             ~ file.path(demo_root, .x))
-demo_cfg$source$kind <- "simulator"
-demo_cfg$source$simulator$n_players <- 200
-demo_cfg$period$start <- Sys.Date() - 200
-end_day <- Sys.Date() - 1
-invisible(pipeline_full_rebuild(demo_cfg, spec, end_day = end_day, workers = 1))
-con <- lake_connect(demo_cfg)
+#| include: false
+source("_common.R")
+fx <- fixture_lake()
+demo <- demo_lake()
+S <- as.Date("2025-01-19")
+gold_q <- gold_sql(fx$con, fx$cfg, spec, S)
 ```
 
-## Forward features and churn labels
+Gold answers one question for every customer on every snapshot date **S**: *what did this customer's
+behaviour look like, as far as anyone could know on S?* The result is one row per customer × S with
+`r nrow(spec)` features in `r length(cfg$features$groups)` groups. It is built from silver
+`customer_day` by the second aggregation:
 
-**`gold_build_forward(con, cfg, spec, mode, day)`** runs `sql/gold_forward.sql`. For every visit day
-it looks *ahead* from silver:
-
-* `next_visit_date`, `days_to_next_visit`: the next visit, if it comes within H_MAX = 90 days.
-* `<name>_<h>d_after`: forward sums declared as spec rows with `direction = after`
-  (`bet_30d_after`, `visits_30d_after`; class C). Like every feature, adding one means adding a row.
-* `churn_<h>d` for each horizon in `labels.horizons_days` of the config (30, 60, 90): 1 when the
-  player does not come back within h days, 0 when they do.
-* `label_<h>d_observed` and `label_final_flag`: whether the label can be trusted yet (see below).
-
-Each of these is a small template in `sql/families/` (`rolling_sum__after.sql`,
-`churn_label.sql`, `label_observed.sql`). **`gold_forward_sql()`** fills them without running
-anything, so the query can be read or previewed with `sql_preview_cte()`:
-
-```{r}
-#| label: forward-sql
-sql <- gold_forward_sql(con, demo_cfg, spec, end_day - 120, end_day, obs_end = end_day)
-sql_preview_cte(con, sql, "forward", n = 5) |>
-  dplyr::select(int_global_id_gosc, hazard_date, next_visit_date, bet_30d_after, churn_30d, churn_90d, label_final_flag)
+```sql
+FROM snapshots s
+JOIN daily d ON d.activity_date <= s.snapshot_date      -- THE leakage guard: nothing after S
+GROUP BY s.snapshot_date, d.customer_id
 ```
 
-## Right-censoring: open rows and final rows
+Three rules make it trustworthy:
 
-On the morning of D we know what happened up to T = D − 1, and nothing after. A visit on day t
-has a known 30-day label only if t + 30 ≤ T. Before that, "no visit yet" could still become "came
-back on day 29". Reporting it as churn would be a lie, so the label is **NULL until its horizon
-has passed**. `label_<h>d_observed` says which labels are known. A row is **final**
-(`label_final_flag = 1`) once its longest horizon has passed, and after that nothing can change
-it.
+1. **Only the past.** The join above is the *only* way data reaches a feature, and it stops at S.
+   `test-features.R` proves it: adding later days leaves the features at S identical.
+2. **A clear population.** A customer gets a row on S once they have been active at least once, and
+   while their last activity is within `snapshots.max_days_inactive` days of S.
+3. **One aggregate per feature.** Every feature is one SQL expression compiled from a row of
+   `config/features.csv`. There is no hand-written code per feature.
 
-The table below counts, for a few days in the last 120, how many rows have each label known. Recent days
-have none, and the 30-day label becomes known 30 days back, the 90-day label 90 days back:
+Snapshots fall at the end of each `snapshots.cadence` period: Sundays by default. A snapshot is a
+pure function of silver up to its date, so building it twice, or later, gives the same rows. That
+is why there is no state table and no separate "incremental" code path.
 
-```{r}
-#| label: censoring
-lake_read(demo_cfg, "gold_forward") |>
-  dplyr::filter(hazard_date > !!(end_day - 120)) |>
-  dplyr::mutate(days_ago = as.integer(!!end_day - hazard_date)) |>
-  dplyr::summarise(rows = dplyr::n(),
-                   known_30d = sum(label_30d_observed), known_90d = sum(label_90d_observed),
-                   churn_30d_rate = mean(churn_30d, na.rm = TRUE), .by = days_ago) |>
-  dplyr::arrange(days_ago) |>
-  dplyr::collect() |>
-  dplyr::filter(days_ago %in% c(0, 15, 29, 30, 31, 60, 89, 90, 91, 119))
-```
-
-This is also why the daily run rewrites exactly [T − 90, T] and nothing older. Rows older than
-that were already final at yesterday's run. `forward_open_days(T, h_max)` gives the window.
-`next_visit_date` only looks 90 days ahead for the same reason: a return after 150 days would only
-show up in a rebuild long after the row became final. It would make a rebuilt lake differ from the
-daily one, so it is left out of both.
-
-## The modelling view
-
-**`gold_register_views(con, cfg)`** creates the temp view `gold_player_day_features` on a
-connection (`sql/gold_views.sql`): `features_backward LEFT JOIN features_forward` on player and day.
-Use the backward columns as model inputs and one label as the target, and keep only rows whose
-label is observed. Forward sums describe the future, so they can serve as targets but never as
-inputs.
+## The spec: one row per feature
 
 ```{r}
-#| label: view
-gold_register_views(con, demo_cfg)
-run_sql(con, "
-  SELECT churn_30d,
-         count(*)                       AS rows,
-         round(avg(visits_30d_before), 2) AS avg_visits_30d_before,
-         round(avg(days_since_prev_visit), 1) AS avg_days_since_prev_visit,
-         round(avg(ltv_bet_before), 0)  AS avg_ltv_bet_before
-  FROM gold_player_day_features
-  WHERE label_30d_observed = 1
-  GROUP BY churn_30d ORDER BY churn_30d", fetch = TRUE)
+read_csv(cfg$features$spec_file, col_types = cols(.default = "c"), na = "") |>
+  select(group, name, family, column, windows, where, expression) |>
+  knitr::kable()
 ```
 
-Read this table with the simulator in mind. Its `churner` profile plays normally and then stops
-abruptly at a random lifetime, so the last 30 days before churning look like any other month:
-visits and gaps barely differ between the two groups. What does separate them is lifetime value,
-because churners stop early and have had less time to build it up. Real players usually fade out
-more gradually, and that is the pattern the rolling features (`visits_30d_before`,
-`bet_amt_day_ma30` against `ma90`, `days_since_prev_visit`) are there to pick up. Run the same query
-on real data before choosing features.
+* `{w}` in a name expands over `windows`: `revenue_{w}d` with `7;30;90` gives three features.
+* `where` is the event filter, written in SQL on silver columns.
+* `expression` is only for derived features.
+* Validation rejects unknown families, groups and columns, and windows where they make no sense.
+  A broken `where` or `expression` is reported with the feature's name.
+
+## The families: how a feature is computed
 
 ```{r}
-#| label: teardown
-lake_disconnect(con)
-unlink(demo_root, recursive = TRUE)
+tibble(family = names(family_templates), kind = family_kind[names(family_templates)],
+       sql = family_templates) |> knitr::kable()
 ```
+
+`{condition}` is the window (`activity_date > S - w`) and/or the `where` filter. Four kinds:
+
+* **windowed aggregates** count or sum over the last `w` days, or the whole history;
+* **counters since an event** measure time from a day matching `where` (NULL = never happened);
+* **state** takes the value on the last day;
+* **calendar moments** look at `config/calendar.csv`, and **derived** features combine earlier ones.
+
+## Before aggregating: change events from state
+
+Silver records the tier a customer *has* each day. "Days since the last upgrade" needs the day the
+tier *changed*. The `daily` step derives that with `LAG`, which looks at the customer's previous
+day and therefore only ever looks back. It also keeps a running count of active days, which
+`count_since_last` uses.
+
+```{r}
+DBI::dbGetQuery(fx$con, sql_preview(gold_q, "daily")) |>
+  as_tibble() |>
+  filter(customer_id %in% c(101, 102)) |>
+  select(customer_id, activity_date, is_active, tier_rank_eod, tier_changed, tier_up, tier_down, active_days_so_far) |>
+  arrange(customer_id, activity_date) |>
+  knitr::kable()
+```
+
+## The nine groups, on three customers
+
+All values are as of **Sunday `r format(S, "%d %B %Y")`** and come from the fixture (see
+[Silver](02_silver.qmd) for its days). The same numbers are checked by hand in
+`tests/testthat/test-features.R`.
+
+```{r}
+#| results: asis
+values <- tbl(fx$con, "features") |>
+  filter(snapshot_date == S) |>
+  arrange(customer_id) |>
+  collect() |>
+  select(-snapshot_date) |>
+  # numbers and the one text feature (engagement_segment) share a column: show all as text
+  pivot_longer(-customer_id, values_transform = \(v) if (is.numeric(v)) as.character(round(v, 2)) else v) |>
+  pivot_wider(names_from = customer_id, values_from = value, names_prefix = "customer ")
+for (g in names(cfg$features$groups)) {
+  cat("\n### ", g, ": ", cfg$features$groups[[g]], "\n\n", sep = "")
+  spec |>
+    filter(group == g) |>
+    select(name, family, description) |>
+    left_join(values, by = "name") |>
+    knitr::kable(digits = 2) |>
+    cat(sep = "\n")
+}
+```
+
+Some things worth checking against the fixture:
+
+* **Recency vs counters.** 101 responded to the Winter sale on 18 January, so
+  `days_since_last_response` is 1 and `active_days_since_last_response` is 0. A week later
+  (26 January) the latter is 2: the active days on 20 and 26 January.
+* **Contacts are not activity.** 103 was contacted on 15 January but has not been active since
+  4 January: `days_since_last_contact` is 4 while `days_since_last_active` is 15.
+* **NULL means "never"**, not zero. 102 never upgraded, so `days_since_tier_upgrade` is empty. Its
+  downgrade on 15 January shows up as `days_since_tier_downgrade` = 4.
+* **Calendar moments are the same for everyone** on a date. They may look ahead
+  (`days_to_next_campaign` = 50) because *planned* dates are known in advance. Future *behaviour*
+  is not.
+
+## What the engine compiled
+
+`gold_build()` writes the assembled query to `data/_meta/features_compiled.sql` and the expanded
+catalog to `data/_meta/feature_catalog.csv` (also the `feature_catalog` view). These are the lines
+for one group:
+
+```{r}
+tbl(fx$con, "feature_catalog") |> filter(group == "marketing") |> select(name, sql) |> knitr::kable()
+```
+
+## Labels
+
+Labels describe what happened **after** S. They are a view (`labels`), recomputed on every read and
+never stored, so they cannot go stale. For each horizon `h` in `labels.horizons_days`:
+
+* `churned_{h}d`: no active day in (S, S + h];
+* `revenue_next_{h}d`: revenue in (S, S + h];
+* `label_{h}d_observed`: 1 once the whole window has been loaded. Until then the labels are
+  **NULL**, because "has not come back *yet*" is not "churned".
+
+On the fixture (last loaded day: 26 January; horizons of 7 and 14 days for this page):
+
+```{r}
+tbl(fx$con, "labels") |> arrange(snapshot_date, customer_id) |> show(12)
+```
+
+On the simulated year, the 30-day labels switch off exactly 30 days before the end:
+
+```{r}
+#| fig-height: 3
+tbl(demo$con, "labels") |>
+  group_by(snapshot_date) |>
+  summarise(observed_30d = mean(label_30d_observed), observed_90d = mean(label_90d_observed)) |>
+  collect() |>
+  pivot_longer(-snapshot_date, names_to = "label", values_to = "share observed") |>
+  ggplot(aes(snapshot_date, `share observed`, colour = label)) +
+  geom_step() +
+  labs(x = "snapshot date", colour = NULL)
+```
+
+## Do the features mean anything?
+
+`training_table` is features ⨝ labels, the table a model learns from. On the observed rows of the
+simulated year, recency alone already separates the customers who stay from those who leave:
+
+```{r}
+#| fig-height: 3
+tbl(demo$con, "training_table") |>
+  filter(label_30d_observed == 1) |>
+  mutate(days_since_last_active = case_when(
+    days_since_last_active <= 7 ~ "0-7", days_since_last_active <= 30 ~ "8-30",
+    days_since_last_active <= 90 ~ "31-90", .default = "over 90")) |>
+  group_by(days_since_last_active, tier_rank) |>
+  summarise(churn_30d = mean(churned_30d), rows = n(), .groups = "drop") |>
+  collect() |>
+  mutate(days_since_last_active = factor(days_since_last_active, c("0-7", "8-30", "31-90", "over 90"))) |>
+  ggplot(aes(days_since_last_active, churn_30d, fill = factor(tier_rank))) +
+  geom_col(position = "dodge") +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "days since last active", y = "churned within 30 days", fill = "tier rank")
+```
+
+Next: [Adapt & grow](05_adapt.qmd): add your own features, point it at your data, and know what to
+build next.

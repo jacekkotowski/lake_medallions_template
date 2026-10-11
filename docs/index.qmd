@@ -1,133 +1,113 @@
 ---
 title: "Start here"
+subtitle: "From an event stream to behavioural features, without leaking the future"
 ---
 
-This project turns raw casino gameplay records into a table you can model on: **one row per player
-per day**, with columns describing what they did before that day (visits, money, lifetime totals,
-how long since their last visit) and what happened after it (did they come back — the churn
-labels).
-
-You do not need to understand the internals to use it. This page is the short version: five
-commands, what each one does, and where to look when something breaks.
-
-## What you need
-
-* R (4.6 or newer) — everything else is R packages already installed in this project.
-* Nothing else. No database server, no cloud account. The project ships with a **simulator** that
-  invents realistic players, so you can run the whole thing on a laptop today.
-
-Open a terminal **in the project folder** (`RD_lake_medallions`). Every command below is typed
-there. In RStudio: the *Terminal* tab next to *Console*.
-
-## 1. Build the lake once
-
-```bash
-Rscript scripts/run_full_rebuild.R
+```{r}
+#| include: false
+source("_common.R")
 ```
 
-This reads about 16 months of data and builds everything: raw hourly records → clean daily rows →
-features and labels. It takes a few minutes and prints one line per step. The last line says
-`full rebuild finished`.
+## What this is
 
-Where things end up (all under `data/`, which git ignores):
+A small, complete template for one of the most common jobs in customer analytics. You have
+**events** (visits, purchases, campaign contacts, support calls), and you want a table with **one
+row per customer per date**. Each row describes the customer's *behaviour up to that date* and,
+for training models, *what happened afterwards*.
 
-| folder | what is in it |
+It is plain R + DuckDB + Parquet files: no server, no cloud. Every query is a SQL file you can read.
+The example business is deliberately neutral: customers who visit, buy, get contacted by marketing
+and move between tiers. The same shape fits subscriptions, retail, gaming, telecoms, health
+services and B2B usage.
+
+## The problem it solves
+
+* **Leakage.** A feature that accidentally uses data from after its date makes a model look
+  brilliant in testing and useless in production. Here every feature is computed *as of* a
+  snapshot date, from rows up to that date only, and a test proves it.
+* **Censoring.** "Did they churn within 90 days?" cannot be answered for the last 90 days. Here
+  such labels are `NULL` with an explicit `observed` flag, never a misleading `0`.
+* **Many feature types, one way to build them.** Recency, frequency, intensity, monetary value,
+  trends, category changes, marketing reactions and calendar moments are all rows in one CSV,
+  compiled to SQL.
+* **Reruns.** Loading a day twice changes nothing. A missed day is caught up automatically.
+
+## The layers
+
+```{mermaid}
+flowchart LR
+  S[source<br/>simulator or files] --> B[BRONZE<br/>events as delivered]
+  B -->|aggregation 1<br/>events to customer x day| V[SILVER<br/>customer_day]
+  V -->|aggregation 2<br/>days up to S to customer x S| G[GOLD<br/>features per snapshot]
+  G --> L[VIEWS<br/>labels, training_table]
+  L --> D[dashboards, models]
+```
+
+| layer | one row per | job | page |
+|---|---|---|---|
+| bronze `events` | delivered event | keep the source exactly as it arrived (append-only) | [Bronze](01_bronze.qmd) |
+| silver `customer_day` | customer × day | clean, deduplicate, **aggregate events into a day** | [Silver](02_silver.qmd) |
+| gold `features` | customer × snapshot date | **aggregate days into behaviour as of the date** | [Gold](03_gold.qmd) |
+| views `labels`, `training_table` | customer × snapshot date | what happened afterwards, honestly censored | [Gold](03_gold.qmd#labels) |
+
+## Five commands
+
+```bash
+Rscript scripts/run_rebuild.R     # the whole lake from config period.start (simulator: ~10 s)
+Rscript scripts/run_daily.R       # load the days not loaded yet (every morning)
+Rscript scripts/run_tests.R       # the test suite (about a minute)
+quarto render docs/               # this site
+```
+
+and in R:
+
+```r
+source("R/setup.R")
+con <- db_connect(cfg)
+views_register(con, cfg)
+tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(churned_30d)
+```
+
+## What it looks like
+
+A real row from a small simulated lake (500 customers, 2025): one customer on one Sunday, with a
+few of the 46 features and the labels.
+
+```{r}
+demo <- demo_lake()
+tbl(demo$con, "training_table") |>
+  filter(snapshot_date == as.Date("2025-06-29")) |>
+  select(snapshot_date, customer_id, tenure_days, days_since_last_active, active_days_30d,
+         revenue_90d, tier_rank, days_since_last_response, in_campaign,
+         label_30d_observed, churned_30d, revenue_next_30d) |>
+  show(5)
+```
+
+## Where things live
+
+| you want to … | look at |
 |---|---|
-| `data/lake/bronze/` | the raw hourly records, exactly as the source gave them |
-| `data/lake/silver/` | one clean row per player per day |
-| `data/lake/gold/` | the features, the labels, and one row per player with their running totals |
-| `data/_meta/` | logs: what was loaded, what each run did, what every feature column means |
+| change a path, date, threshold, tier ladder or horizon | `config/config.yml` |
+| add or change a behavioural feature | `config/features.csv` ([Gold](03_gold.qmd)) |
+| change campaigns, holidays, seasons | `config/calendar.csv` |
+| see the shape and meaning of every column | `config/contracts/*.yml` |
+| read the SQL of a layer | `sql/` |
+| read exactly what the feature engine compiled | `data/_meta/features_compiled.sql` |
+| see what ran and how long it took | `data/_meta/runs.csv` (also the `runs` view) |
+| adapt it to your business | [Adapt & grow](05_adapt.qmd) |
 
-## 2. Look at the result
+## Glossary
 
-Start R in the project folder and run:
-
-```r
-source("R/00_setup.R")        # loads the project
-con <- lake_connect(cfg)      # opens the database engine
-gold_register_views(con, cfg) # makes the modelling table available
-
-# the modelling table: features + labels, one row per player per day
-run_sql(con, "SELECT * FROM gold_player_day_features LIMIT 5", fetch = TRUE)
-
-# what does a column mean? every feature is described here:
-run_sql(con, "SELECT feature_name, description FROM
-        read_parquet('data/_meta/feature_catalog.parquet')", fetch = TRUE)
-```
-
-When you are finished: `lake_disconnect(con)`.
-
-**Important when modelling:** use the "before" columns as inputs and one churn label as the target,
-and keep only rows where that label is known (`label_90d_observed = 1` for the 90-day label). The
-"after" columns describe the future — they are targets, never inputs.
-
-## 3. Keep it up to date
-
-Once a day, every morning:
-
-```bash
-Rscript scripts/run_daily.R
-```
-
-It processes yesterday, which is the last day that is fully finished. Running it twice is harmless.
-If the computer was off for a few days, it tells you exactly what to type to catch up.
-
-To run it automatically: Windows *Task Scheduler* → new task → start a program → `Rscript.exe`,
-argument `scripts\run_daily.R`, and set *Start in* to the project folder.
-
-## 4. Check it monthly
-
-```bash
-Rscript scripts/run_reconcile.R
-```
-
-This rebuilds a sample of players from scratch and compares against what the daily runs produced.
-"no differences" means the daily updates are still exact. If it reports **DRIFT**, something is
-wrong: see the [Runbook](07_runbook.qmd).
-
-## 5. After you change anything
-
-```bash
-Rscript scripts/run_tests.R
-```
-
-About 17 minutes; it must end with no failures. Run it after editing any file in the project.
-
-## Adding a new feature
-
-You do not write code. Open `config/feature_spec.csv` and add a row, for example "average bet over
-the last 14 days". [Adding a feature](04_feature_spec_pattern.qmd) shows exactly which cells to
-fill for each kind of feature. Then:
-
-```bash
-Rscript scripts/run_tests.R
-Rscript scripts/run_full_rebuild.R     # so the new column exists for past days too
-```
-
-## When something goes wrong
-
-The scripts stop on the first problem and print which step failed. The same information is stored,
-so you can look later:
-
-```r
-source("R/00_setup.R"); con <- lake_connect(cfg)
-tail(meta_log_read(con, cfg, "runs"), 10)   # last 10 steps: status, rows, seconds, error message
-```
-
-The [Runbook](07_runbook.qmd) has a "What to do when…" section for the usual cases: a failed run,
-missed days, a corrected day in the source, drift.
-
-## If you want to understand it
-
-Read in this order — each page shows real data at every step:
-
-1. [Bronze](01_bronze.qmd) — where the data comes in and why nothing is ever edited there.
-2. [Silver](02_silver.qmd) — turning hourly rows into one clean row per day.
-3. [Gold](03_gold.qmd) — the features, and why a churn label is empty until enough time has passed.
-4. [Adding a feature](04_feature_spec_pattern.qmd) — the spec table.
-5. [Incremental correctness](05_incremental_logic.qmd) — why a daily update gives the same answer as
-   rebuilding everything.
-6. [Runbook](07_runbook.qmd) — operating it day to day.
-
-`00_architecture_plan.qmd` is the original design document, and `progress.md` in the project root
-records every place the finished code deviates from it, and why.
+* **Partition**: one folder per date (`event_date=2025-01-15/`). Rewriting a day replaces exactly
+  its folder.
+* **Contract**: a YAML file listing a dataset's columns, types and allowed values. Every write is
+  checked against it, and all violations are reported at once.
+* **Snapshot date (S)**: the "as of" date of a gold row. Features use days ≤ S only.
+* **Population**: who gets a row on S. Here: customers active at least once by S, and within
+  `max_days_inactive` days of S.
+* **Feature spec**: `config/features.csv`, one row per feature. A **family** is how it is computed
+  (sum, days since …), and a **group** is what it describes (recency, marketing, …).
+* **Label**: an outcome after S (churned within h days, revenue in the next h days).
+  **Observed** means the whole window after S has been loaded.
+* **Leakage**: a feature that uses information from after S. **Censoring**: a label whose window
+  is not complete yet.

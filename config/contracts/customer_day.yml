@@ -1,0 +1,23 @@
+# Silver customer_day: aggregation 1 — cleaned, deduplicated events summed up per customer per day.
+dataset: customer_day
+layer: silver
+grain: one row per customer per day with at least one event (a contact-only day has is_active = 0)
+key: [customer_id, activity_date]
+columns:
+  customer_id:           {type: BIGINT,  nullable: false, description: "The customer"}
+  activity_date:         {type: DATE,    nullable: false, description: "The day (partition: one folder per day)"}
+  n_events:              {type: BIGINT,  nullable: false, min: 0, description: "Customer actions: every event except campaign_contact"}
+  n_visits:              {type: BIGINT,  nullable: false, min: 0, description: "Visit events"}
+  n_purchases:           {type: BIGINT,  nullable: false, min: 0, description: "Purchase events, including those whose amount was unusable"}
+  n_support:             {type: BIGINT,  nullable: false, min: 0, description: "Support contacts started by the customer"}
+  n_contacts:            {type: BIGINT,  nullable: false, min: 0, description: "Campaign contacts we sent (not customer activity)"}
+  n_responses:           {type: BIGINT,  nullable: false, min: 0, description: "Campaign responses: the customer took part in a campaign"}
+  revenue:               {type: DOUBLE,  nullable: false, min: 0, description: "Sum of valid purchase amounts"}
+  refund_amount:         {type: DOUBLE,  nullable: false, min: 0, description: "Sum of valid refund amounts"}
+  n_channels:            {type: BIGINT,  nullable: false, min: 0, description: "Distinct channels of the customer's own actions"}
+  tier_eod:              {type: VARCHAR, nullable: false, description: "Tier at end of day: the tier of the day's last event"}
+  tier_rank_eod:         {type: INTEGER, nullable: false, min: 1, description: "Position of tier_eod in config tiers (1 = lowest); NULL would mean an unknown tier"}
+  is_active:             {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when the customer did anything (n_events > 0)"}
+  is_high_intensity_day: {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when n_events >= thresholds.high_intensity_events"}
+  is_big_spend_day:      {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when revenue >= thresholds.big_spend_day"}
+  is_weekend:            {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 on Saturday and Sunday"}
