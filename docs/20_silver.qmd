@@ -4,22 +4,13 @@ title: "20 · Silver: aggregation 1 — events become days"
 
 | step | code | run it alone |
 |---|---|---|
-| 20 silver | `R/20_silver.R`, `sql/silver_customer_day.sql` | `Rscript scripts/20_silver.R [from [to]]` |
+| 20 silver | `R/20_silver.R`, measures in `config: silver` | `Rscript scripts/20_silver.R [from [to]]` |
 
 ```{r}
 #| include: false
 source("_common.R")
 fx <- fixture_lake()
-silver_query <- sql_render("silver_customer_day", con = fx$con,
-  bronze_scan = lake_scan(fx$cfg, "bronze", "events", "event_date", fx$con),
-  date_from = as.Date("2025-01-01"), date_to = as.Date("2025-01-31"),
-  tiers = unlist(fx$cfg$tiers),
-  high_intensity_events = fx$cfg$thresholds$high_intensity_events,
-  big_spend_day = fx$cfg$thresholds$big_spend_day)
-peek <- \(cte, customer = 101) {
-  DBI::dbGetQuery(fx$con, sql_preview(silver_query, cte)) |>
-    as_tibble() |> filter(customer_id == customer)
-}
+bronze <- lake_tbl(fx$con, fx$cfg, "bronze", "events", "event_date")
 ```
 
 Silver turns cleaned events into **one row per customer per day**. This is the first of the two
@@ -28,55 +19,95 @@ aggregations at the centre of the template.
 **Rule: nothing in silver looks across days.** Each row depends only on its own day's events, so
 any day can be rebuilt alone and a rerun replaces exactly that day.
 
-The query is `sql/silver_customer_day.sql`, one CTE (named step) per responsibility. Below, each
-step is run on its own for customer 101, with `sql_preview()`.
+The code is four short dplyr functions in `R/20_silver.R`, chained on a lazy table:
 
-## 1. `cleaned`: types and obviously wrong values
+```r
+bronze |>
+  silver_clean(cfg) |>         # 1. types and obviously wrong values
+  silver_deduplicate() |>      # 2. every event counts once
+  silver_per_day(cfg) |>       # 3. the aggregation
+  silver_flags(cfg)            # 4. tier rank and day flags
+```
 
-Text is normalised, and money is kept only for purchases and refunds. A **negative amount is a data
-error and becomes `NULL`**, not 0. The purchase still happened (it counts), but its value is
-unknown (it adds no revenue).
+Nothing runs until the end: dbplyr turns the chain into **one SQL query** that DuckDB executes
+next to the data. Because each stage is a function, any stage can be run alone, as below on the
+3-customer fixture. What each stage *means* (which events count, what is money, what makes a
+day special) is config, not code.
+
+## 1. `silver_clean()`: types and obviously wrong values
+
+Text is normalised (`silver.lowercase`), and money is kept only for the event types in
+`silver.money_events`. A **negative amount is a data error and becomes `NULL`**, not 0: the
+purchase still happened (it counts), but its value is unknown (it adds no revenue).
 
 ```{r}
-peek("cleaned", 102) |> select(event_id, event_type, amount) |> knitr::kable()
+bronze |> silver_clean(fx$cfg) |>
+  filter(customer_id == 102, event_type == "purchase") |>
+  select(event_id, event_date, event_type, amount) |> collect() |> knitr::kable()
 ```
 
-## 2. `deduplicated`: every event counts once
+The bronze rows of the 15th and 25th had a negative and a missing amount; both are `NULL` now.
 
-```sql
-QUALIFY row_number() OVER (PARTITION BY event_id ORDER BY _ingest_ts DESC, _batch_id DESC) = 1
+## 2. `silver_deduplicate()`: every event counts once
+
+```r
+events |>
+  group_by(event_id) |>
+  window_order(desc(`_ingest_ts`), desc(`_batch_id`)) |>   # newest delivery first
+  filter(row_number() == 1L)                                # keep copy 1
 ```
 
-`QUALIFY` filters on a window function without a subquery. Within each `event_id`, the copies are
-numbered newest first and copy 1 is kept. On 5 January customer 101 had 3 bronze rows (the
-purchase twice) and has 2 here:
+Within each `event_id` the copies are numbered newest first and copy 1 is kept. dbplyr writes this
+as `ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY …)`. On 5 January customer 101 had 3 bronze
+rows (the purchase was delivered twice) and has 2 here:
 
 ```{r}
-peek("deduplicated") |> filter(event_date == as.Date("2025-01-05")) |>
-  select(event_id, event_type, amount, `_batch_id`) |> knitr::kable()
+day5 <- \(x) x |> filter(customer_id == 101, event_date == as.Date("2025-01-05"))
+tibble(stage = c("bronze", "deduplicated"),
+       rows = c(bronze |> day5() |> count() |> pull(n),
+                bronze |> silver_clean(fx$cfg) |> silver_deduplicate() |> day5() |> count() |> pull(n))) |>
+  knitr::kable()
 ```
 
-## 3. `per_day`: the aggregation
+## 3. `silver_per_day()`: the aggregation
 
-One `GROUP BY customer_id, event_date` with many counters in one pass, each restricted by
-`FILTER (WHERE …)`:
+One `group_by(customer_id, activity_date)` and one summary per measure in `config: silver`:
 
-```sql
-count(*) FILTER (WHERE event_type <> 'campaign_contact')    AS n_events,   -- the customer's own actions
-count(*) FILTER (WHERE event_type = 'campaign_contact')     AS n_contacts, -- ours, not theirs
-coalesce(sum(amount) FILTER (WHERE event_type = 'purchase'), 0) AS revenue,
-arg_max(tier, event_ts)                                     AS tier_eod,   -- tier of the day's last event
+```{r}
+#| echo: false
+s <- fx$cfg$silver
+bind_rows(
+  tibble(kind = "counts", measure = names(s$counts), definition = str_c("events where ", unlist(s$counts))),
+  tibble(kind = "sums", measure = names(s$sums),
+         definition = map_chr(s$sums, \(m) str_c("sum of ", m$column, " where ", m$where))),
+  tibble(kind = "distinct", measure = names(s$distinct),
+         definition = map_chr(s$distinct, \(m) str_c("distinct ", m$column, " where ", m$where))),
+  tibble(kind = "last", measure = names(s$last), definition = str_c(unlist(s$last), " of the day's last event"))) |>
+  knitr::kable()
 ```
 
-`arg_max(x, y)` returns the `x` of the row with the largest `y`. On 18 January, customer 101's
-first event (the campaign response at 10:00) still carried `basic`, and the visit at 12:00 carried
-`plus`. End of day is `plus`.
+A new measure, say refunds counted per day, is one line:
+
+```yaml
+  counts:
+    n_refunds: "event_type == 'refund'"
+```
+
+plus its column in `config/contracts/customer_day.yml`, which checks every write. The "last"
+measure uses DuckDB's `arg_max(x, y)`, the `x` of the row with the largest `y`: on 18 January
+customer 101's first event (10:00) still carried `basic`, and the visit at 12:00 carried `plus`.
+End of day is `plus`.
+
+## 4. `silver_flags()`: rank and day flags
+
+The tier's rank is its position in `config: tiers`. A flag is a condition on the day's totals:
+
+```{r}
+#| echo: false
+tibble(flag = names(fx$cfg$silver$flags), `1 when` = unlist(fx$cfg$silver$flags)) |> knitr::kable()
+```
 
 ## The result
-
-The final `SELECT` adds the tier's rank (its position in `config: tiers`) and the day flags:
-`is_active`, `is_high_intensity_day` (`thresholds.high_intensity_events`), `is_big_spend_day`
-(`thresholds.big_spend_day`) and `is_weekend`.
 
 ```{r}
 tbl(fx$con, "customer_day") |>
@@ -96,6 +127,17 @@ Read it against the fixture:
   so no revenue.
 
 Every one of these values is checked by hand in `tests/testthat/test-silver.R`.
+
+## The SQL that ran
+
+`show_query()` on the chain, or `data/_meta/silver_compiled.sql` after a run, shows exactly what
+DuckDB executed. Each stage is one nested `SELECT`, innermost first:
+
+```{r}
+#| class-output: sql
+bronze |> silver_customer_day(fx$cfg, as.Date("2025-01-01"), as.Date("2025-01-31")) |>
+  dbplyr::sql_render() |> cat()
+```
 
 ## The contract
 

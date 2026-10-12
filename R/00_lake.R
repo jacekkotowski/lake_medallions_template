@@ -46,6 +46,17 @@ lake_scan <- function(cfg, layer, dataset, by, con, path = identity) {
     .con = con)
 }
 
+#' A dataset as a dbplyr table: every partition, read lazily by DuckDB
+#'
+#' A table function cannot be a dbplyr subquery on its own; wrapped in a SELECT it can. Filter on
+#' the partition column (`by`) first, so DuckDB reads only those folders.
+#' @param con DBI connection
+#' @param cfg,layer,dataset,by see `lake_scan()`
+#' @return lazy table
+lake_tbl <- function(con, cfg, layer, dataset, by) {
+  tbl(con, sql(str_c("SELECT * FROM ", lake_scan(cfg, layer, dataset, by, con))))
+}
+
 #' Write rows to a dataset, one folder per date
 #'
 #' `mode = "replace"` deletes the folders of the dates present in `query`, then writes them again:

@@ -20,8 +20,8 @@ Features are **rows in `config/features.csv`**, compiled to one SQL aggregate ea
 
 `where` and `column` use silver `customer_day` columns (`config/contracts/customer_day.yml`)
 plus `tier_changed`, `tier_up`, `tier_down`, `active_days_so_far`. If the needed day-level measure
-does not exist, add it first to the `per_day` CTE of `sql/silver_customer_day.sql` and to the
-silver contract.
+does not exist, add it first as one line in `config: silver` (`counts`, `sums`, `distinct`,
+`last` or `flags`) and to the silver contract.
 
 ## 2. Add the row
 `name,group,family,column,windows,where,expression,description`. Put `{w}` in the name when

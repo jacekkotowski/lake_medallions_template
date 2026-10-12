@@ -35,7 +35,13 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 0. **Style: tidyverse.** Use dplyr, tidyr, purrr, tibble, readr, stringr, glue and the native pipe
    `|>`. Avoid base `lapply`/`sapply`/`data.frame`/`read.csv`. Query the lake from R with dplyr +
    dbplyr (`tbl(con, "customer_day")`), and use `show_query()` to see the SQL. Layer
-   transformations (silver, gold features, views, simulator) are `.sql` files, rule 4.
+   transformations are dbplyr pipelines of small named stages, with their business rules in
+   config as dplyr strings (silver: `config: silver`; quality: `quality.checks`). Gold features and
+   views are still `.sql` until the cleanup's phase 5; the simulator stays SQL (rule 7). Each
+   run writes the SQL dbplyr generated to `data/_meta/*_compiled.sql`.
+   dbplyr traps met so far: `n_distinct()` needs `na.rm = TRUE` (else DuckDB counts `row(NULL)`);
+   wrap `sql_render()` in `DBI::SQL()` before `glue_sql()`; read config lists with `[["x"]]`, not
+   `$x` (partial matching).
 1. Load with `source("R/setup.R")` from the project root. The pipeline's `library()` calls live
    there only. `docs/_common.R` and `dashboards/dashboard.qmd` load their own extras on top.
 2. Never hard-code a path, date, threshold or column list in `R/` or `sql/`. It belongs in config.

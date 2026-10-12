@@ -1,4 +1,5 @@
 # Silver customer_day: aggregation 1 — cleaned, deduplicated events summed up per customer per day.
+# The measures are defined in config silver.*; a new one needs its column here too.
 dataset: customer_day
 layer: silver
 grain: one row per customer per day with at least one event (a contact-only day has is_active = 0)
@@ -18,6 +19,6 @@ columns:
   tier_eod:              {type: VARCHAR, nullable: false, description: "Tier at end of day: the tier of the day's last event"}
   tier_rank_eod:         {type: INTEGER, nullable: false, min: 1, description: "Position of tier_eod in config tiers (1 = lowest); NULL would mean an unknown tier"}
   is_active:             {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when the customer did anything (n_events > 0)"}
-  is_high_intensity_day: {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when n_events >= thresholds.high_intensity_events"}
-  is_big_spend_day:      {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when revenue >= thresholds.big_spend_day"}
+  is_high_intensity_day: {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when n_events reaches the limit in config silver.flags (4)"}
+  is_big_spend_day:      {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when revenue reaches the limit in config silver.flags (250)"}
   is_weekend:            {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 on Saturday and Sunday"}

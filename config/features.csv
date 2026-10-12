@@ -13,13 +13,13 @@ active_share_lifetime,frequency,derived,,,,active_days_lifetime / (tenure_days +
 avg_days_between_active,frequency,derived,,,,"tenure_days / NULLIF(active_days_lifetime - 1, 0)",Average gap between active days; NULL with a single active day
 events_{w}d,intensity,sum,n_events,30;90,,,Customer actions in the last w days
 events_per_active_day_30d,intensity,derived,,,,"events_30d / NULLIF(active_days_30d, 0)",Actions per active day over the last 30 days
-high_intensity_days_{w}d,intensity,count_days,,30;90,is_high_intensity_day = 1,,Days with at least thresholds.high_intensity_events actions in the last w days
+high_intensity_days_{w}d,intensity,count_days,,30;90,is_high_intensity_day = 1,,High-intensity days (config silver.flags) in the last w days
 max_daily_revenue_90d,intensity,max,revenue,90,,,Highest revenue on a single day in the last 90 days
 revenue_{w}d,monetary,sum,revenue,7;30;90,,,Revenue in the last w days
 revenue_lifetime,monetary,sum,revenue,,,,Revenue since the first day
 purchases_90d,monetary,sum,n_purchases,90,,,Purchases in the last 90 days
 refunds_90d,monetary,sum,refund_amount,90,,,Refunded amount in the last 90 days
-big_spend_days_90d,monetary,count_days,,90,is_big_spend_day = 1,,Days with revenue of at least thresholds.big_spend_day in the last 90 days
+big_spend_days_90d,monetary,count_days,,90,is_big_spend_day = 1,,Big-spend days (config silver.flags) in the last 90 days
 avg_basket_90d,monetary,derived,,,,"revenue_90d / NULLIF(purchases_90d, 0)",Average purchase amount over the last 90 days; NULL without purchases
 revenue_trend_30_90,trend,derived,,,,"revenue_30d / NULLIF(revenue_90d / 3, 0)",Last 30 days' revenue against the 90-day monthly average (1 = steady)
 activity_trend_7_30,trend,derived,,,,"(active_days_7d / 7) / NULLIF(active_days_30d / 30, 0)",Active-day rate of the last week against the last month (above 1 = speeding up)

@@ -65,9 +65,34 @@ tiers: [basic, plus, premium]    # ordered low -> high; tier_rank = position (1 
 
 calendar_file: config/calendar.csv   # marketing moments: campaigns, holidays, seasons
 
-thresholds:
-  high_intensity_events: 4   # a day with at least this many customer events is "high intensity"
-  big_spend_day: 250         # a day with at least this much revenue is a "big spend" day
+silver:                    # step 20: what one customer's events on one day add up to (R/20_silver.R).
+                           # Every condition is a dplyr expression on one event (or, in flags, on
+                           # the day's totals). A new measure = one line here + one in
+                           # config/contracts/customer_day.yml. Column order = the order below.
+  lowercase: [event_type, channel, tier]   # text normalised to trimmed lower case
+  money_events: [purchase, refund]         # events whose amount is money; any other amount, and a
+                                           # negative one, becomes NULL ("unknown"), never 0
+  counts:                  # name: the events it counts
+    n_events:    "event_type != 'campaign_contact'"   # the customer's own actions
+    n_visits:    "event_type == 'visit'"
+    n_purchases: "event_type == 'purchase'"           # also when the amount was unusable
+    n_support:   "event_type == 'support'"
+    n_contacts:  "event_type == 'campaign_contact'"   # ours, not theirs
+    n_responses: "event_type == 'campaign_response'"
+  sums:                    # name: a column added up over some events (0 when none)
+    revenue:       {column: amount, where: "event_type == 'purchase'"}
+    refund_amount: {column: amount, where: "event_type == 'refund'"}
+  distinct:                # name: distinct values of a column over some events
+    n_channels:    {column: channel, where: "event_type != 'campaign_contact'"}
+  last:                    # name: a column's value on the day's last event (state at end of day)
+    tier_eod: tier
+  ranks:                   # name: position of a `last` value in config tiers (1 = lowest)
+    tier_rank_eod: tier_eod
+  flags:                   # name: 1 when the day's totals meet the condition, else 0
+    is_active:             "n_events > 0"
+    is_high_intensity_day: "n_events >= 4"
+    is_big_spend_day:      "revenue >= 250"
+    is_weekend:            "isodow(activity_date) >= 6"   # DuckDB's ISO weekday: 6 = Sat, 7 = Sun
 
 snapshots:
   cadence: week              # week (Sundays) | month (month ends) | day

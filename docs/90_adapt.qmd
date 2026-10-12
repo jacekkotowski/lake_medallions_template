@@ -17,7 +17,7 @@ subscriptions, gaming, telecoms, banking, health services, B2B usage and machine
 | here | in your business | where it lives |
 |---|---|---|
 | `customer_id` | subscriber, player, patient, account, device | every SQL file, the contracts |
-| event types (`visit`, `purchase`, …) | sessions, payments, logins, claims, calls | `config/contracts/events.yml`, `sql/silver_customer_day.sql` |
+| event types (`visit`, `purchase`, …) | sessions, payments, logins, claims, calls | `config/contracts/events.yml`, `config: silver` |
 | `campaign_contact` / `campaign_response` | any outreach and the reaction to it | same |
 | `tier` (a ranked category) | plan, VIP level, segment, risk band | `config: tiers` |
 | campaigns, holidays, seasons | any planned or known dates | `config/calendar.csv` |
@@ -48,7 +48,8 @@ and add its name to `pipeline.steps`. To leave one out, remove its name.
 | you want | edit | then |
 |---|---|---|
 | a new behavioural feature | one row in `config/features.csv` | `run_tests.R`, then `run_rebuild.R` |
-| a new day-level measure (e.g. `n_logins`) | one line in the `per_day` CTE of `sql/silver_customer_day.sql` + the silver contract | rebuild |
+| a new day-level measure (e.g. `n_logins`) | one line in `config: silver` (`counts`, `sums`, `distinct`, `last` or `flags`) + the silver contract | rebuild |
+| what counts as activity, what is money | `config: silver.counts` (`n_events`) and `silver.money_events` | rebuild |
 | your own data | export to CSV/Parquet with the bronze source columns, `source.kind: files` | rebuild |
 | a database or API source | a new file `R/10_source_<kind>.R` with `source_from_<kind>()` returning the same columns; `source.kind: <kind>` | rebuild |
 | a new processing step | `step_<name>()` in a numbered `R/` file + its name in `pipeline.steps` | rebuild |

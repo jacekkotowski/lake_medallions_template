@@ -49,8 +49,7 @@ quality_build <- function(con, cfg, date_from, date_to) {
 #' @param date_from,date_to Date range, inclusive
 #' @return tibble(event_date, check, value), one row per day with events per check
 quality_metrics <- function(con, cfg, date_from, date_to) {
-  # a table function cannot be a dbplyr subquery on its own; wrapped in a SELECT it can
-  bronze <- tbl(con, sql(str_c("SELECT * FROM ", lake_scan(cfg, "bronze", "events", "event_date", con)))) |>
+  bronze <- lake_tbl(con, cfg, "bronze", "events", "event_date") |>
     filter(between(event_date, !!date_from, !!date_to))   # hive partitions: only these days' folders are read
   checks <- tibble(check = names(cfg$quality$checks),
                    metric = map_chr(cfg$quality$checks, "metric"),

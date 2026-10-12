@@ -74,9 +74,9 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `config/calendar.csv` | marketing moments: campaigns, holidays, seasons |
 | `config/contracts/*.yml` | shape and meaning of every dataset, checked on every write |
 | `R/` | one numbered file per step (`00_` infrastructure … `41_explore.R`), loaded by `source("R/setup.R")` |
-| `sql/` | the SQL templates of the steps, one named CTE per responsibility |
+| `sql/` | the SQL templates still used: simulator, gold features, views (silver and quality are dbplyr) |
 | `scripts/` | `00_install.R`; one script per step (`11_bronze.R` … `41_explore.R`); `run_rebuild.R`, `run_daily.R`, `run_tests.R` |
-| `tests/testthat/` | 130 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
+| `tests/testthat/` | 133 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
 | `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
 | `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/41_explore.R` |
 | `docs/` | the teaching site, one page per step: Ingestion, Silver, Gold, Presentation, Adapt & grow |
@@ -87,7 +87,7 @@ flag. They are NULL, never 0, until the horizon has passed.
 
 ## Numbers (default simulator, this laptop)
 
-A full rebuild takes 9 s: 291 245 events → 100 872 customer-days → 68 061 customer-snapshots ×
+A full rebuild takes 12 s, data-quality checks included: 291 245 events → 100 872 customer-days → 68 061 customer-snapshots ×
 47 features. The lake is 14 MB on disk. The dashboard has 16 linked pairs in 7.7 MB, one offline
 file.
 

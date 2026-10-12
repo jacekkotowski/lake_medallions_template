@@ -376,3 +376,31 @@ and easy to learn.
   auto` keeps pages whose source did not change, so a page that reads config can go stale; noted in
   CLAUDE.md.
 * **Verified:** 130 expectations; docs render.
+
+## 2026-10-12 — Cleanup phase 4: silver in dbplyr, its business rules in config
+
+* **`sql/silver_customer_day.sql` is gone.** `R/20_silver.R` is four dplyr stages on a lazy table,
+  `silver_clean() -> silver_deduplicate() -> silver_per_day() -> silver_flags()`; dbplyr turns
+  them into one query that DuckDB runs, saved as `data/_meta/silver_compiled.sql` on every run.
+  Each stage can be run alone, which the docs page does on the fixture.
+* **What an event means is config (`silver:`), one dplyr string per measure:** `lowercase`,
+  `money_events`, `counts`, `sums`, `distinct`, `last`, `ranks`, `flags`. A new day measure is one
+  line there plus its column in the silver contract; the code does not change (tested with a
+  config-only `n_refunds` count and flag). Column order follows the config, so the output is
+  identical to the SQL version.
+* **`thresholds` moved into `silver.flags`** (`n_events >= 4`, `revenue >= 250`): the limit sits next
+  to the flag it defines. Feature and contract descriptions point there.
+* **Identical output, proved:** the golden test (fixture + 80-customer simulator) passes, and the
+  full rebuild gives the same 100,872 customer-days, 68,061 snapshots and revenue 7,725,175 in the
+  dashboard check (8/8 PASS). Silver takes 3.2 s for the year.
+* **Caught by the golden test:** dbplyr's DuckDB translation of `n_distinct(x)` is
+  `COUNT(DISTINCT row(x))`, and `row(NULL)` is not NULL, so contact-only days counted one channel.
+  `n_distinct(x, na.rm = TRUE)` gives `COUNT(DISTINCT x)`. Also: dbplyr's `sql_render()` returns its
+  own class, which `glue_sql()` quotes as a string, so it is wrapped in `DBI::SQL()`. Both traps
+  are in CLAUDE.md rule 0.
+* Integer counts are cast with `as.integer64()` (BIGINT), because DuckDB sums integers into
+  HUGEINT and the contract says BIGINT. Flags use `as.integer()`, which dbplyr writes as `TRY_CAST`
+  (a boolean always casts). `arg_max()` and `isodow()` are DuckDB functions passed through as is.
+* New helpers: `lake_tbl()` (a dataset as a dbplyr table, also used by quality) and
+  `meta_write_sql()`.
+* **Verified:** 133 expectations; full rebuild 12 s; dashboard 8/8 PASS; silver docs page renders.

@@ -48,6 +48,20 @@ test_that("a re-delivered batch changes nothing in silver: each event still coun
   expect_equal(silver_rows(con, cfg), before)
 })
 
+test_that("a new day measure is one line of config silver (the four stages read it)", {
+  cfg <- fixture_cfg(); con <- test_con(cfg)
+  bronze_ingest(con, cfg, cfg$period$start, cfg$period$end)
+  cfg$silver$counts$n_refunds <- "event_type == 'refund'"
+  cfg$silver$flags$is_refund_day <- "n_refunds > 0"
+  days <- lake_tbl(con, cfg, "bronze", "events", "event_date") |>
+    silver_customer_day(cfg, cfg$period$start, cfg$period$end) |>
+    filter(n_refunds > 0) |>
+    collect()
+  expect_equal(days$customer_id, 101)                  # the one refund: 101 on 2025-01-20
+  expect_equal(days$activity_date, as.Date("2025-01-20"))
+  expect_equal(days$is_refund_day, 1L)
+})
+
 test_that("rebuilding one day replaces that day only", {
   cfg <- fixture_cfg(); con <- test_con(cfg)
   build_fixture_silver(cfg, con)

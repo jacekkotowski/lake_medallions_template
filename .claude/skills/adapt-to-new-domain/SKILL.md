@@ -18,11 +18,12 @@ Work from the outside in. Each layer has one contract file, and everything downs
   then lists every mismatch at once.
 
 ## 2. The day (silver)
-- `sql/silver_customer_day.sql` decides what an event *means*:
-  - which types are customer actions (`n_events`), which are ours (`n_contacts`);
-  - what counts as revenue;
-  - which state is carried (`tier_eod`).
-- Add or rename measures there **and** in `config/contracts/customer_day.yml`.
+- `config: silver` decides what an event *means*, one dplyr condition per line:
+  - which types are customer actions (`counts.n_events`), which are ours (`counts.n_contacts`);
+  - what is money (`money_events`) and what counts as revenue (`sums.revenue`);
+  - which state is carried (`last.tier_eod`) and what makes a day special (`flags`).
+- Add or rename measures there **and** in `config/contracts/customer_day.yml`. The code
+  (`R/20_silver.R`, four dplyr stages) does not change.
 - The ranked category is `config: tiers` (low → high). Any ordered state works: plan, VIP level,
   risk band.
 
