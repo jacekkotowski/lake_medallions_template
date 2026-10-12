@@ -7,8 +7,7 @@ source(here::here("R", "setup.R"))
 tryCatch({
   steps <- run_rebuild(cfg, spec)
   print(steps |> select(step, rows, seconds))
-  cli::cli_alert_success("Rebuilt {cfg$period$start} .. {cfg$period$end} in {sum(steps$seconds)} s. Next: views_register(con, cfg).")
-}, error = \(e) {
+  cli::cli_alert_success("Rebuilt {cfg$period$start} .. {cfg$period$end} in {sum(steps$seconds)} s. Next: views_register(con, cfg).")}, error = \(e) {
   message(rlang::cnd_message(e))   # the message and its causes, without a backtrace
   quit(status = 1)
 })

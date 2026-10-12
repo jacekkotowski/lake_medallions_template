@@ -13,6 +13,10 @@ Revision history:
 - r4 adds the **behavioural feature layer**: nine feature groups built in two visible aggregation
   steps, plus marketing moments, tier shifts and marketing participation. The user delegated the
   remaining decisions ("it is your call").
+- r5 adds Shaper in Docker as an optional live server over the same views, next to the Quarto
+  dashboards. WSL2 is now accepted. See `shaper/README.md` and DECISIONS 2026-10-12.
+- r6 archives Shaper to `archive/shaper/` (works, but not lean on Windows) and explores a Quarto
+  dashboard with Shiny for DAX-style drill-downs in tidyverse code.
 
 ---
 
@@ -239,7 +243,7 @@ Conventions, written into `CLAUDE.md`:
 
 | when you hit this | do | from |
 |---|---|---|
-| a live BI server for colleagues | Shaper on a Linux server, or natively once #151 ships, over the same views | plan r2 |
+| a live BI server for colleagues | built in r5, **archived in r6** (`archive/shaper/`, Docker). On a Linux server the compose file works as is | plan r2, r5, r6 |
 | a model | time split with an `h`-day gap, glm + boosting, calibration, Shapley values | plan r1, archived ROADMAP 3B |
 | customer master data (birthdays, region) | a `customers` dimension; static attributes only, never time-varying ones | new |
 | snapshots get slow (daily cadence × years × millions) | state carry (running totals extended by one day) | `archive/casino_v1/R/05_gold_build.R` |

@@ -1,5 +1,9 @@
 # archive/ — read-only reference
 
+`shaper/` is the Shaper experiment (SQL-file BI server in Docker over the same views), archived on
+2026-10-12: it works, but on Windows it isn't lean (Docker + WSL2). Unlike `casino_v1/`, it runs
+from this location; see its `README.md`.
+
 `casino_v1/` is the complete Phase 2 project (casino gameplay → player × day features), moved here
 on 2026-10-11 when the repository became a general-purpose template (see `../PLAN.md`).
 

@@ -76,5 +76,13 @@ dashboard:
   drilldown_customers: 200   # hash-sampled customers embedded in the drilldown
   max_html_mb: 10            # render check fails above this size
 
+explore:                     # apps/explore: Shiny drill-down, like Power BI measures + a hierarchy
+  hierarchy: [tier, engagement_segment, customer_id]   # the drill path, top to bottom
+  measures:                  # name: a dplyr summary, evaluated in the current drill context
+    customers: n_distinct(customer_id)
+    revenue_7d: sum(revenue_7d, na.rm = TRUE)
+    churn_rate_30d: mean(churned_30d, na.rm = TRUE)
+  top_n: 25                  # bars shown per level (the largest by the chosen measure)
+
 engine:
   threads: null              # null = DuckDB default (all cores)

@@ -16,6 +16,7 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
 | the semantic layer (views used by everything downstream) | `sql/views.sql` |
 | compiled feature SQL + expanded catalog (generated) | `data/_meta/features_compiled.sql`, `data/_meta/feature_catalog.csv` |
 | run log | `data/_meta/runs.csv` |
+| archived: Shaper in Docker (self-contained, not loaded by `R/setup.R`) | `archive/shaper/` (its `README.md`) |
 
 ## Rules
 0. **Style: tidyverse.** Use dplyr, tidyr, purrr, tibble, readr, stringr, glue and the native pipe
@@ -44,10 +45,12 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
    - tests and docs: testthat, withr, quarto, ggplot2 and knitr (docs charts and tables);
    - dashboards only: ggplot2, crosstalk, plotly, reactable, reactablefmtr, htmltools; plus
      perspectiveR for `dashboards/explore.qmd` and rvest/jsonlite/rmarkdown for its render check.
+   - apps only: shiny and ggplot2 (`apps/explore/`).
 
    Anything else needs a `DECISIONS.md` entry first.
-10. `archive/` is read-only reference (the v1 casino project). Don't edit it, source it, or copy
-    code from it without a `DECISIONS.md` entry.
+10. `archive/` is read-only reference: the v1 casino project and the Shaper experiment
+    (`archive/shaper/`). Don't edit it, source it, or copy code from it without a `DECISIONS.md`
+    entry. Changing the core doesn't require keeping the archive working.
 11. Work on a branch; never push or merge into `main` without the user.
 
 ## Verify

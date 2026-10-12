@@ -62,9 +62,11 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `R/` | the pipeline, loaded by `source("R/setup.R")` |
 | `sql/` | every transformation, one named CTE per step |
 | `scripts/` | `run_rebuild.R`, `run_daily.R`, `run_tests.R`, `render_dashboard.R` |
-| `tests/testthat/` | 88 expectations, including a hand-computed 3-customer fixture |
+| `tests/testthat/` | 96 expectations, including a hand-computed 3-customer fixture |
 | `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example) and a perspectiveR explorer |
+| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`): click a bar to go a level down; measures and hierarchy in config `explore:`. Run `cd apps/explore; quarto serve explore.qmd` |
 | `docs/` | the teaching site: Start here, Bronze, Silver, Gold, Dashboards, Adapt & grow |
+| `archive/shaper/` | archived, self-contained: Shaper (SQL-file BI server) in Docker over the same views. Works; see its README |
 | `.claude/skills/` | add-feature, adapt-to-new-domain, run-and-debug, and the two dashboard skills |
 | `archive/casino_v1/` | the original casino project this was distilled from (read-only; tag `casino-v1` runs it) |
 | `PLAN.md`, `DECISIONS.md` | the specification, and every decision with its reason |
@@ -80,5 +82,8 @@ file.
 The pipeline, tests, docs and dashboard are complete and verified. Brushing was tested in Chrome
 in both directions.
 
-Next steps live in `docs/05_adapt.qmd` ("What to build next"): a model, a live BI server
-(Shaper), and incremental state for very large histories.
+Shaper, a live BI server over the same views, was tried and archived in `archive/shaper/`: on
+Windows it needs Docker, WSL2 and a snapshot step, which isn't lean (DECISIONS 2026-10-12).
+
+Next steps live in `docs/05_adapt.qmd` ("What to build next"): a model, and incremental state for
+very large histories.

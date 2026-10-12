@@ -92,7 +92,7 @@ runs. It already solved several of these problems:
 |---|---|---|
 | a model | time-based split with an `h`-day gap, glm + gradient boosting, calibration, explanations | archived `ROADMAP.md` § 3B |
 | scores in a dashboard | write scores to `gold/scores/`, add a view | new |
-| a live BI server for colleagues | Shaper (taleshape.com) on a Linux server, querying the same views | `PLAN.md` history |
+| a live BI server for colleagues | Shaper was tried and archived (Docker + WSL2 on Windows isn't lean); on a Linux server its compose file works as is | `archive/shaper/README.md` |
 | snapshots get slow (years × millions of customers, daily cadence) | carry running totals per customer instead of rescanning history | `archive/casino_v1/R/05_gold_build.R`, `docs/05_incremental_logic.qmd` |
 | tier history as intervals | SCD2 (gaps-and-islands) | `archive/casino_v1/sql/silver_vip_scd2.sql` |
 | SQL Server as the source | an ODBC `source_mssql()` | `archive/casino_v1/R/01_source_mssql.R` |

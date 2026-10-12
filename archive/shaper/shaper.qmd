@@ -1,0 +1,117 @@
+---
+title: "Shaper: dashboards as SQL files on a live server"
+---
+
+```{r}
+#| include: false
+source(here::here("docs", "_common.R"))   # archived from the docs site: render on its own
+source(here::here("archive", "shaper", "R", "shaper.R"))
+cfg <- shaper_cfg(cfg)
+demo <- demo_lake()
+demo$cfg <- shaper_cfg(demo$cfg)
+# the demo lake lives in a temp folder: mount that folder instead of data/lake
+demo$cfg$shaper$mounts <- list("/lake", "/meta", "/config") |>
+  set_names(c(demo$cfg$paths$lake, demo$cfg$paths$meta, dirname(demo$cfg$calendar_file)))
+```
+
+The Quarto dashboard is a **file**: rendered once, sent around, opened offline. Sometimes you want
+a **server** instead, where colleagues filter live data, pick any customer and download what they
+see. [Shaper](https://taleshape.com/shaper/docs/) is such a server. It suits this template because:
+
+- **a dashboard is a SQL file**: versioned in git, reviewed like code, written by a person or an AI;
+- **it runs DuckDB**: it reads the lake's Parquet files directly, with no export and no copy;
+- **it is small**: one Docker container (`archive/shaper/docker-compose.yml`), installed in
+  `archive/shaper/README.md`.
+
+## One semantic layer, two machines
+
+Shaper runs in a Linux container. It sees the lake through read-only mounts (config
+`mounts` in `archive/shaper/config.yml`), so `C:/…/data/lake` is `/lake` in there. The views must be the *same* SQL with
+*other* paths. That's why `views_sql()` passes every file path through a function: `identity` for
+R, `shaper_path()` for the container.
+
+```{r}
+to_container <- shaper_path(demo$cfg)
+host <- file.path(demo$cfg$paths$lake, "gold", "features", "*", "*.parquet")
+tibble(machine = c("this one (R)", "the container (Shaper)"), path = c(host, to_container(host)))
+```
+
+`archive/shaper/shaper_init.R` writes the result to `archive/shaper/init.sql`, which Shaper runs at every start.
+One change on the way: each view that reads files is loaded into a table in schema `snapshot`, and
+the view keeps its name over that table:
+
+```{r}
+#| class-output: sql
+init <- shaper_init_sql(demo$cfg, demo$con)
+init |> str_split_1("\n") |> str_subset("^CREATE OR REPLACE (TABLE|VIEW) (\"snapshot\"\\.)?(features|tiers)\\b") |> cat(sep = "\n")
+```
+
+Why copy? On Windows the container reads the lake across WSL2's file bridge, and each query opened
+every one of the ~1,100 Parquet files again: 15–30 s per dashboard. From the tables it is well
+under a second. The price is freshness: Shaper shows the lake as of its last start, so after
+`run_daily.R` restart it (`docker compose -f archive/shaper/docker-compose.yml restart`, which the runners
+remind you of). `labels` and `training_table` stay views, computed from the tables, as in R.
+
+## Anatomy of a dashboard file
+
+Each `;`-separated query is one widget. A cast tells Shaper how to draw a column, and an alias on a
+filter names a variable that later queries read with `getvariable()`. From
+`archive/shaper/dashboards/Overview.dashboard.sql`:
+
+```sql
+SELECT tier::DROPDOWN_MULTI AS tiers FROM tiers ORDER BY tier_rank;     -- filter -> 'tiers'
+
+CREATE TEMP TABLE weekly AS ( ... WHERE s.tier IN getvariable('tiers') ... );  -- filter once
+
+SELECT snapshot_date::XAXIS,       -- x
+       tier::CATEGORY,             -- one series per value
+       sum(revenue)::LINECHART     -- y, drawn as lines
+FROM weekly GROUP BY ALL ORDER BY snapshot_date, min(tier_rank);
+```
+
+| cast | role | ggplot2 equivalent |
+|---|---|---|
+| `::XAXIS` | horizontal axis | `aes(x = )` |
+| `::CATEGORY` | one series per value, with a legend | `aes(colour = )` |
+| `::LINECHART`, `::BARCHART_STACKED` | the measure and the mark | `aes(y = )` + `geom_line()`, `geom_col()` |
+| `::SECTION`, `::LABEL`, `::SUBTITLE` | layout and titles | `labs()` |
+| `::DROPDOWN_MULTI AS x`, `::DATEPICKER_FROM AS x` | a filter setting variable `x` | `crosstalk::filter_select()` |
+
+## Checking a dashboard without the server
+
+`shaper_dry_run()` does in plain DuckDB what Shaper does with the file. It splits the file into
+statements, removes the display casts, gives each filter its first option, and runs everything in
+order. The tests run it on every dashboard, so a wrong column name fails before deployment:
+
+```{r}
+con <- db_connect(demo$cfg)
+views_register(con, demo$cfg)
+run <- shaper_dry_run(con, here::here("shaper", "dashboards", "Overview.dashboard.sql"))
+run |> mutate(sql = str_trunc(str_squish(sql), 70)) |> select(statement, sql, rows, error)
+```
+
+With the casts removed, a widget is ordinary data. Here it is, drawn with the roles from the table
+above. This is the line chart Shaper draws for the revenue query, with all tiers selected:
+
+```{r}
+#| fig-height: 3.5
+revenue_sql <- run$sql |> str_subset("sum\\(revenue\\)::LINECHART")
+DBI::dbGetQuery(con, str_remove_all(revenue_sql, "::(XAXIS|CATEGORY|LINECHART)\\b")) |>
+  rename(week = 1, tier = 2, revenue = 3) |>
+  mutate(tier = factor(tier, levels = unlist(cfg$tiers))) |>
+  ggplot(aes(week, revenue, colour = tier)) +
+  geom_line() +
+  labs(x = NULL, y = "revenue_7d, summed", colour = NULL)
+DBI::dbDisconnect(con)
+```
+
+## The four dashboards
+
+| file | shows |
+|---|---|
+| `Overview` | customers, revenue and 30-day churn per week; tier and date filters; CSV download |
+| `Customer` | any customer: silver days, gold snapshots, tier moves, every feature with its meaning |
+| `Features` | the catalog by group, distributions on a chosen snapshot, censoring, churn by segment |
+| `Pipeline` | the bronze → silver → gold funnel, the run log, the marketing calendar |
+
+Install, daily use, reuse in another project and troubleshooting: `archive/shaper/README.md`.

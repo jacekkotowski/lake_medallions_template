@@ -1,18 +1,17 @@
 # =============================================================================
 # views.R — register the semantic layer (sql/views.sql) on a connection.
 # After views_register(con, cfg) every dataset has a plain name — events, customer_day, features,
-# labels, training_table, calendar, feature_catalog, runs — for SQL or dbplyr:
+# labels, training_table, calendar, tiers, feature_catalog, runs — for SQL or dbplyr:
 #   tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(churned_30d)
-# Inputs:    the lake (bronze, silver, gold must exist), data/_meta, config/calendar.csv
-# Outputs:   views on `con`
+# Inputs:    the lake (bronze, silver, gold must exist), data/_meta, config/calendar.csv, cfg$tiers
+# Outputs:   views on `con`; or the rendered SQL (views_sql)
 # Called by: tests, docs, dashboards, ad-hoc analysis
 # =============================================================================
 
-#' Register every view of sql/views.sql on a connection
-#' @param con DBI connection
+#' Stop with a clear message if a layer has no data yet
 #' @param cfg config list
-#' @return invisible character vector of view names
-views_register <- function(con, cfg) {
+#' @return invisible TRUE
+views_check_lake <- function(cfg) {
   missing <- tribble(~layer, ~dataset, ~by,
                      "bronze", "events", "event_date",
                      "silver", "customer_day", "activity_date",
@@ -22,21 +21,45 @@ views_register <- function(con, cfg) {
     cli::cli_abort(c("No data yet for {str_flatten(missing$dataset, ', ')}.",
                      i = "Build the lake first: {.code Rscript scripts/run_rebuild.R}"))
   }
+  invisible(TRUE)
+}
+
+#' Render sql/views.sql
+#'
+#' Every file path in the views goes through `path`, so the same semantic layer can be rendered for
+#' this machine (the default) or for another tool that mounts the lake elsewhere.
+#' @param cfg config list
+#' @param con DBI connection, for quoting
+#' @param path function from a path on this machine to the path the SQL will be run against
+#' @return `DBI::SQL`, several statements
+views_sql <- function(cfg, con, path = identity) {
   horizons <- as.integer(unlist(cfg$labels$horizons_days))
   label_lines <- horizons |>
     map_chr(\(h) sql_render("labels_horizon", h = DBI::SQL(h), con = con)) |>
     str_flatten() |>
     DBI::SQL()
+  tiers <- unlist(cfg$tiers)
+  tier_rows <- glue_sql("({seq_along(tiers)}, {tiers})", .con = con) |> str_flatten(", ") |> DBI::SQL()
 
-  views_sql <- sql_render("views", con = con,
-    events_scan = lake_scan(cfg, "bronze", "events", "event_date", con),
-    customer_day_scan = lake_scan(cfg, "silver", "customer_day", "activity_date", con),
-    features_scan = lake_scan(cfg, "gold", "features", "snapshot_date", con),
-    calendar_file = cfg$calendar_file,
-    catalog_file = file.path(cfg$paths$meta, "feature_catalog.csv"),
-    runs_source = run_log_source(con, cfg),
+  sql_render("views", con = con,
+    events_scan = lake_scan(cfg, "bronze", "events", "event_date", con, path),
+    customer_day_scan = lake_scan(cfg, "silver", "customer_day", "activity_date", con, path),
+    features_scan = lake_scan(cfg, "gold", "features", "snapshot_date", con, path),
+    calendar_file = path(cfg$calendar_file),
+    tier_rows = tier_rows,
+    catalog_file = path(file.path(cfg$paths$meta, "feature_catalog.csv")),
+    runs_source = run_log_source(con, cfg, path),
     h_max = max(horizons),
     label_lines = label_lines)
-  DBI::dbExecute(con, views_sql)
-  invisible(c("events", "customer_day", "features", "calendar", "feature_catalog", "runs", "labels", "training_table"))
+}
+
+#' Register every view of sql/views.sql on a connection
+#' @param con DBI connection
+#' @param cfg config list
+#' @return invisible character vector of view names
+views_register <- function(con, cfg) {
+  views_check_lake(cfg)
+  DBI::dbExecute(con, views_sql(cfg, con))
+  invisible(c("events", "customer_day", "features", "calendar", "tiers", "feature_catalog", "runs",
+              "labels", "training_table"))
 }

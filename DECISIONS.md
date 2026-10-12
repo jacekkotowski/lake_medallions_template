@@ -162,3 +162,101 @@ Newest at the bottom. One entry per decision or deviation from `PLAN.md`.
   libraries and cached outputs.
 * **Why:** the site renders from scratch in about a minute.
 * **Trade-off:** a fresh clone must run `quarto render docs/` once before the site exists.
+
+## 2026-10-12 — Shaper added, in Docker (reverses "not Shaper" for the live server)
+
+* **Decision:** Shaper 0.25.1 runs in Docker Desktop (WSL2 backend) as an optional live BI server
+  next to the Quarto dashboards, which stay. The user accepted Docker and WSL2 after an explanation
+  of what WSL2 is and costs ("acceptable"). Windows 11 Home has no Hyper-V, so WSL2 is the only
+  Docker backend.
+* **One semantic layer:** `views_sql(cfg, con, path)` renders `sql/views.sql` with every file path
+  passed through `path()`. R uses `identity`; `shaper_path()` maps the host folders to the
+  container's read-only mounts (config `shaper.mounts`: `/lake`, `/meta`, `/config`).
+  `scripts/shaper_init.R` writes the result to `shaper/init.sql` (generated, git-ignored), which
+  Shaper runs at every start. ~~Nothing is copied, so a lake rebuild reaches Shaper on the next
+  query.~~ Superseded the same day: Shaper snapshots the lake at start (entry below).
+  `lake_scan()` and `run_log_source()` gained the same `path` argument, defaulting to `identity`,
+  so every existing caller is unchanged.
+* **New view `tiers`** (tier_rank → name, from config `tiers`): SQL-only consumers would otherwise
+  hard-code the tier names that R reads from `cfg$tiers`.
+* **The CLI on Windows:** the image ships the `shaper` binary, so `shaper/shaper.ps1` runs it with
+  `docker compose exec` in the running container, with `shaper/` mounted at `/work`. Inside the
+  container `localhost:5454` is the server. ~~The login link opens in the Windows browser through
+  the port mapping.~~ Verified the same day: `ids` works, `login` does not; see the entry below.
+  The fallback is pasting a file into the web editor.
+* **Offline check:** `shaper_dry_run()` strips Shaper's display casts, sets each filter's variable
+  to its first option and runs every statement in DuckDB. `test-shaper.R` runs it on every
+  dashboard against the simulator, and checks that the compose mounts match `shaper.mounts`. It
+  found two real bugs while the dashboards were written: `UNPIVOT INCLUDE NULLS (subquery)` is a
+  parse error (the SQL-standard `FROM (…) UNPIVOT INCLUDE NULLS (value FOR name IN (…))` works),
+  and `today()` needs the ICU extension.
+* **Hardening:** port bound to `127.0.0.1`, `SHAPER_NO_PUBLIC_SHARING=true`, lake mounts read-only,
+  image tag pinned.
+* **Alternatives:** waiting for a native Windows build (taleshape-com/shaper#151); a Linux server
+  (still the route for sharing with colleagues, in the growth catalog).
+
+## 2026-10-12 — Shaper on this machine: snapshot at start, API-key deploys, init.sql at /init
+
+First real start on Docker Desktop 29.8 / WSL2 (Windows 11 Home), Shaper 0.25.1.
+
+* **Snapshot at start (user's choice from three options: snapshot at start, snapshot plus a
+  scheduled refresh, keep it live).** Measured: from the container, listing the lake's 1,118 Parquet
+  files across the WSL2 file bridge takes 2.4 s and reading them all 7 s; the views use
+  `union_by_name`, so every query opened every file, and `shaper validate` took 14–32 s per
+  dashboard (97 s for four). Now `shaper_snapshot_sql()` turns each view that reads files into
+  a table in schema `snapshot` (config `shaper.snapshot_schema`) plus a view of the same name over
+  it: 0.3 s per dashboard, 1.4 s for four. Labels and `training_table` stay views over the
+  tables, so rule 6 holds. Shaper shows the lake as of its last start; `run_rebuild.R` and
+  `run_daily.R` print the restart command when `shaper/init.sql` exists. A view over a table,
+  not a table in place of the view: Shaper's DuckDB file persists, DuckDB can't replace a view
+  by a table, and `DROP VIEW IF EXISTS` errors on a table. A test runs the snapshot SQL twice on
+  one DuckDB file and compares every view's row count to R's.
+* **`init.sql` is mounted at `/init/init.sql`** (`SHAPER_INIT_SQL_FILE`), not
+  `/var/lib/shaper/init.sql`. The image's entrypoint runs `chown -R` on `/data` and
+  `/var/lib/shaper` as root and failed on the read-only file, so the container restarted forever.
+* **Deploys use an API key**, not `shaper login`. Login waits for a browser callback on a random
+  port inside the container, which isn't published. `shaper.ps1` asks for a Deploy-only key with
+  hidden input (`Read-Host -MaskInput`) for `deploy` and `validate`, passes it to the container as
+  `SHAPER_DEPLOY_API_KEY` for that one command and writes it nowhere. `pull` needs `login`, so it
+  isn't available; the files are the only source. `shaper.ps1` uses `exec -T` when there's no
+  terminal, so it also runs from scripts.
+* **The dry run casts display types to `VARCHAR` instead of removing them.** It had passed
+  `ORDER BY snapshot_date` under `GROUP BY ALL`, but Shaper groups the expression
+  `snapshot_date::XAXIS`, so the bare column is ungrouped and Overview failed on the server. With
+  the cast kept as an expression the test reproduces the error. Filter casts are still removed, so
+  variables keep their types. Two Overview queries fixed (`ORDER BY 1, …`).
+
+## 2026-10-12 — Shaper archived to `archive/shaper/`; next: Quarto + Shiny drill-downs
+
+* **Decision (user):** Shaper isn't a lean Power BI alternative here ("it is not a lean
+  alternative to powerbi"); everything related to it moves to `archive/shaper/`, and Docker/WSL2
+  get uninstalled. Explore a Quarto dashboard with Shiny and DAX-style drill-downs in lean
+  tidyverse code instead.
+* **What moved:** `shaper/` (compose, dashboards, README, `shaper.ps1`, `shaper.json`), `R/shaper.R`,
+  `scripts/shaper_init.R`, `tests/testthat/test-shaper.R` (+ a helper that loads the core
+  helpers), `docs/06_shaper.qmd` (out of the site; renders standalone), and the `shaper:` block of
+  `config/config.yml` (now `archive/shaper/config.yml`, read by `shaper_cfg()`). Its tests run
+  with `Rscript archive/shaper/run_tests.R` (30 passing at the move). The runners' restart hint
+  is gone.
+* **What stays in the core:** the `path` argument of `views_sql()`, `lake_scan()` and
+  `run_log_source()` (defaults to `identity`; useful for any tool that mounts the lake elsewhere),
+  and the `tiers` view.
+* **Unlike `casino_v1/`, `archive/shaper/` runs from where it is**, but the core doesn't have to
+  keep it working (CLAUDE.md rule 10).
+* **Not verified after the move:** the user asked to stop running commands. The core test suite
+  and `quarto render docs/` were last run before `test-shaper.R` and `06_shaper.qmd` were removed.
+
+## 2026-10-12 — Shiny drill-down in `apps/explore/`
+
+* **Decision:** a Quarto dashboard with `server: shiny` (`apps/explore/explore.qmd`) as the lean
+  Power BI alternative. Click a bar to drill one level down, "Up" to go back. A *measure* is a
+  dplyr summary string in config `explore.measures`; the *filter context* is the values picked
+  along `explore.hierarchy`. `drill()` in `R/explore.R` filters by them and summarises by the
+  next level, in DuckDB on every click; only the summary is collected.
+* **New dependency: `shiny`**, for `apps/` only (CLAUDE.md rule 9). The pipeline, tests and the
+  static dashboards don't load it. ggplot2 was already allowed.
+* **Why not crosstalk:** crosstalk filters data shipped to the browser; a drill path with
+  measures recomputed per level needs a server. Shiny is the smallest one in R.
+* **Verified:** `quarto render apps/explore/explore.qmd` renders; the server chunk, driven by
+  `shiny::testServer`, drills tier > segment > customer, ignores clicks at the bottom level and
+  goes back up. Rendered output is gitignored.

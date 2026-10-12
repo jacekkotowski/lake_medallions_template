@@ -1,0 +1,69 @@
+---
+title: "Explore"
+format: dashboard
+server: shiny
+---
+
+```{r}
+#| context: setup
+# explore.qmd — Power BI-style drill-down: click a bar to go one level down, "Up" to go back.
+# The hierarchy and measures are config explore.*; the drilling is drill() in R/explore.R, run in
+# DuckDB on every click. Run from this folder: quarto serve explore.qmd (not from the project root)
+source(here::here("R", "setup.R"))
+library(shiny)
+library(ggplot2)
+
+con <- db_connect(cfg)
+views_register(con, cfg)
+data <- tbl(con, "training_table") |> left_join(tbl(con, "tiers"), by = "tier_rank")   # tier names
+snapshots <- data |> filter(label_30d_observed == 1) |> distinct(snapshot_date) |>
+  arrange(desc(snapshot_date)) |> pull() |> as.character()   # selectInput turns Dates into numbers
+```
+
+## {.sidebar}
+
+```{r}
+selectInput("snapshot", "Snapshot date", choices = snapshots)
+selectInput("measure", "Bar length", choices = names(cfg$explore$measures))
+actionButton("up", "Up one level")
+hr()
+textOutput("path")
+```
+
+## Column
+
+```{r}
+#| title: Click a bar to drill down
+plotOutput("bars", click = "bar_click")
+```
+
+```{r}
+#| title: All measures at this level
+tableOutput("table")
+```
+
+```{r}
+#| context: server
+picked <- reactiveVal(list())             # the filter context: hierarchy column -> value
+level <- reactive(drill_level(picked(), cfg))
+
+result <- reactive({
+  drill(filter(data, snapshot_date == !!as.Date(input$snapshot)), picked(), cfg) |>
+    slice_max(.data[[input$measure]], n = cfg$explore$top_n, with_ties = FALSE) |>
+    arrange(.data[[input$measure]]) |>
+    mutate(across(all_of(level()), \(x) factor(x, levels = x)))   # bar order = value order
+})
+
+output$bars <- renderPlot(
+  ggplot(result(), aes(.data[[input$measure]], .data[[level()]])) + geom_col() + labs(y = level()))
+output$table <- renderTable(arrange(result(), desc(.data[[input$measure]])))
+output$path <- renderText(str_flatten(c("All", unlist(picked())), " > "))
+
+observeEvent(input$bar_click, {
+  if (level() == last(unlist(cfg$explore$hierarchy))) return()   # the bottom: nothing below
+  value <- levels(result()[[level()]])[round(input$bar_click$y)]
+  if (length(value) == 1 && !is.na(value)) picked(c(picked(), set_names(list(value), level())))
+})
+observeEvent(input$up, picked(head(picked(), -1)))
+onStop(\() DBI::dbDisconnect(con))
+```

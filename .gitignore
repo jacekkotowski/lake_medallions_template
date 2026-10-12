@@ -23,6 +23,9 @@ docs/_freeze/
 dashboards/*.html
 dashboards/*_files/
 dashboards/.quarto/
+apps/**/*.html
+apps/**/*_files/
+apps/**/.quarto/
 **/*.quarto_ipynb
 
 # Local scratch
@@ -30,3 +33,14 @@ execute01.txt
 
 # Personal Claude Code settings (machine-specific paths)
 .claude/settings.local.json
+.Rproj.user
+.Rproj.user
+
+# Shaper extra (archived): generated views, the standalone page's output
+archive/shaper/init.sql
+archive/shaper/shaper.html
+archive/shaper/shaper_files/
+.Rproj.user
+.Rproj.user
+.Rproj.user
+.Rproj.user

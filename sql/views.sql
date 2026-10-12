@@ -3,8 +3,8 @@
 -- DuckDB tool. Registered on a connection by R/views.R (views_register()).
 -- Labels are views, never materialised: they are recomputed from silver on every read, so they are
 -- always as fresh as the lake and can never go stale.
--- Placeholders: events_scan, customer_day_scan, features_scan, calendar_file, catalog_file,
---   runs_source, h_max, label_lines (one block per horizon, from sql/labels_horizon.sql)
+-- Placeholders: events_scan, customer_day_scan, features_scan, calendar_file, tier_rows,
+--   catalog_file, runs_source, h_max, label_lines (one block per horizon, from sql/labels_horizon.sql)
 -- =============================================================================
 
 -- the three layers
@@ -15,6 +15,8 @@ CREATE OR REPLACE VIEW features     AS FROM {features_scan};
 -- configuration and metadata, readable like tables
 CREATE OR REPLACE VIEW calendar AS
     FROM read_csv({calendar_file}, header = true, types = {{'start_date': 'DATE', 'end_date': 'DATE'}});
+CREATE OR REPLACE VIEW tiers AS      -- config `tiers` as a lookup: tier_rank (1 = lowest) -> name
+    SELECT * FROM (VALUES {tier_rows}) AS t(tier_rank, tier);
 CREATE OR REPLACE VIEW feature_catalog AS FROM read_csv({catalog_file}, header = true);
 CREATE OR REPLACE VIEW runs AS FROM {runs_source};
 

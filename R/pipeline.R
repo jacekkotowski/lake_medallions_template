@@ -146,11 +146,13 @@ run_log_save <- function(log, cfg) {
 
 #' SQL source for the `runs` view: the log file, or an empty table with the same columns
 #' @param con DBI connection; @param cfg config list
+#' @param path function applied to the file path before it is quoted (see `lake_scan()`); the
+#'   file's existence is always checked on this machine
 #' @return `DBI::SQL`
-run_log_source <- function(con, cfg) {
-  path <- file.path(cfg$paths$meta, "runs.csv")
-  if (file.exists(path)) {
-    return(glue_sql("read_csv({path}, header = true, types = {{'run_id': 'VARCHAR', 'date_from': 'DATE',
+run_log_source <- function(con, cfg, path = identity) {
+  file <- file.path(cfg$paths$meta, "runs.csv")
+  if (file.exists(file)) {
+    return(glue_sql("read_csv({path(file)}, header = true, types = {{'run_id': 'VARCHAR', 'date_from': 'DATE',
                      'date_to': 'DATE', 'rows': 'INTEGER', 'seconds': 'DOUBLE', 'message': 'VARCHAR'}})", .con = con))
   }
   DBI::SQL("(SELECT NULL::VARCHAR AS run_id, NULL::VARCHAR AS mode, NULL::VARCHAR AS step,

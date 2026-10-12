@@ -36,9 +36,11 @@ lake_dates <- function(cfg, layer, dataset, by) {
 #' filter on that column skips whole folders. `union_by_name` lets older files lack newer columns.
 #' @param cfg,layer,dataset,by see `lake_dates()`
 #' @param con DBI connection, for quoting
+#' @param path function applied to the file path before it is quoted; the default keeps this
+#'   machine's path, or maps it to where another tool mounts the lake
 #' @return a `DBI::SQL` fragment usable wherever a table name is
-lake_scan <- function(cfg, layer, dataset, by, con) {
-  glob <- file.path(lake_dir(cfg, layer, dataset), "*", "*.parquet")
+lake_scan <- function(cfg, layer, dataset, by, con, path = identity) {
+  glob <- path(file.path(lake_dir(cfg, layer, dataset), "*", "*.parquet"))
   glue_sql(
     "read_parquet({glob}, hive_partitioning = true, hive_types = {{{by}: DATE}}, union_by_name = true)",
     .con = con)
