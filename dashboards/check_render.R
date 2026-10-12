@@ -1,5 +1,5 @@
 # Vendored from the sibling project RD_Quarto_Example, tools/check_render.R (commit e05d323); the only change
-# is plain library() calls instead of pacman::p_load(). Run it through scripts/render_dashboard.R.
+# is plain library() calls instead of pacman::p_load(). Run it through scripts/40_dashboard.R.
 #
 # Verifies a rendered dashboard. The render exits 0 even when linking is broken,
 # the Totals are not totals, or every pair has stacked full-width - so the build

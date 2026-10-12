@@ -1,7 +1,7 @@
 -- =============================================================================
 -- gold_features.sql — aggregation 2, the behavioural layer: customer x day -> customer x snapshot date.
 -- This file is the frame; the feature lines are compiled from config/features.csv by
--- R/features_spec.R (see data/_meta/features_compiled.sql for the assembled query).
+-- R/21_features_spec.R (see data/_meta/features_compiled.sql for the assembled query).
 -- The one rule that prevents leakage: a snapshot only sees silver days with activity_date <= snapshot_date.
 -- One CTE per step:
 --   snapshots   the as-of dates being built

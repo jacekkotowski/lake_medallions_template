@@ -1,10 +1,10 @@
 # =============================================================================
-# lake.R — the only code that reads and writes the lake's Parquet folders.
+# 00 · lake — infrastructure: the only code that reads and writes the lake's Parquet folders.
 # Layout:    data/lake/<layer>/<dataset>/<by>=YYYY-MM-DD/<prefix>_<i>.parquet   ("hive partitions":
 #            the folder name carries the partition column, one folder per date)
 # Inputs:    a SQL query producing the rows to write; cfg$paths$lake
 # Outputs:   Parquet files; a tibble of the partitions written (date, rows)
-# Called by: bronze.R, silver.R, features.R, views.R; tests
+# Called by: every step that writes (11_bronze, 20_silver, 21_gold) and 22_views; tests
 # =============================================================================
 
 #' Folder of a lake dataset

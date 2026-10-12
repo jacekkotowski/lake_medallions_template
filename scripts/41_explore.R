@@ -1,6 +1,7 @@
 #!/usr/bin/env Rscript
-# serve_explore.R — start the Shiny drill-down app (apps/explore/explore.qmd) and open a browser.
-# Usage: Rscript scripts/serve_explore.R          (from the project root, on any OS; Ctrl+C stops it)
+# 41_explore.R — step 41: start the Shiny drill-down app (apps/explore/explore.qmd, logic in
+# R/41_explore.R) and open a browser.
+# Usage: Rscript scripts/41_explore.R          (from the project root, on any OS; Ctrl+C stops it)
 # Quarto runs the app's R session in the document's own folder, so the app is served from there;
 # called from the project root directly, `quarto serve apps/explore/explore.qmd` fails.
 # Needs a built lake (scripts/run_rebuild.R). Port: config explore.port.

@@ -1,5 +1,5 @@
 ---
-title: "Adapt & grow"
+title: "90 · Adapt & grow"
 ---
 
 ```{r}
@@ -22,6 +22,27 @@ subscriptions, gaming, telecoms, banking, health services, B2B usage and machine
 | `tier` (a ranked category) | plan, VIP level, segment, risk band | `config: tiers` |
 | campaigns, holidays, seasons | any planned or known dates | `config/calendar.csv` |
 
+## The steps, and how they plug together
+
+Every step is one numbered file in `R/`, one script in `scripts/` and one page here. The number
+says the stage: **0x** infrastructure, **1x** ingestion and quality, **2x** lake layers, **3x**
+data science, **4x** presentation. Gaps are on purpose, so a new step fits in without
+renumbering.
+
+```{r}
+#| echo: false
+tibble(step = unlist(cfg$pipeline$steps)) |>
+  mutate(`function` = str_c("step_", step, "()"),
+         file = map_chr(step, \(s) basename(list.files(here::here("R"), str_c("^[0-9]{2}_", s, "\\.R$")))),
+         script = str_c("scripts/", str_remove(file, "\\.R$"), ".R")) |>
+  knitr::kable(caption = "config pipeline.steps: what run_rebuild and run_daily run, in order")
+```
+
+A step is `step_<name>(ctx, date_from, date_to)`: it gets the connection, the config and the
+feature spec in `ctx`, does one job for a date range, and returns the partitions it wrote (or
+`NULL`: nothing to do, logged as *skipped*). To add a step, write the function in a numbered file
+and add its name to `pipeline.steps`. To leave one out, remove its name.
+
 ## You want … → edit …
 
 | you want | edit | then |
@@ -29,7 +50,8 @@ subscriptions, gaming, telecoms, banking, health services, B2B usage and machine
 | a new behavioural feature | one row in `config/features.csv` | `run_tests.R`, then `run_rebuild.R` |
 | a new day-level measure (e.g. `n_logins`) | one line in the `per_day` CTE of `sql/silver_customer_day.sql` + the silver contract | rebuild |
 | your own data | export to CSV/Parquet with the bronze source columns, `source.kind: files` | rebuild |
-| a database source | `source_<kind>()` in `R/source.R` returning the same columns | rebuild |
+| a database or API source | a new file `R/10_source_<kind>.R` with `source_from_<kind>()` returning the same columns; `source.kind: <kind>` | rebuild |
+| a new processing step | `step_<name>()` in a numbered `R/` file + its name in `pipeline.steps` | rebuild |
 | other thresholds, tiers, horizons, cadence, population | `config/config.yml` | rebuild |
 | other marketing moments | `config/calendar.csv` | rebuild (moment features only) |
 | monthly instead of weekly snapshots | `snapshots.cadence: month` | rebuild |
@@ -65,7 +87,7 @@ Combinations that need **no new code**:
 - any ratio, difference or bucket of features (`derived`).
 
 A genuinely new *kind* of feature (a median, a streak, a distinct count over days) is a new family:
-one template line in `family_templates` (`R/features_spec.R`), plus a hand-checked expectation in
+one template line in `family_templates` (`R/21_features_spec.R`), plus a hand-checked expectation in
 `tests/testthat/test-features.R`.
 
 ## Recipe: point it at your data

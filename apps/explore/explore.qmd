@@ -9,8 +9,8 @@ server: shiny
 # explore.qmd — Power BI-style drill-down with brushing. Click a bar to go one level down, "Up" to
 # go back. Box- or lasso-select customers in the scatter to compare that group with the rest.
 # Hierarchy, measures and scatter axes are config explore.*; drill(), explore_points() and
-# compare_selection() in R/explore.R run in DuckDB on every click.
-# Run from this folder: quarto serve explore.qmd (not from the project root)
+# compare_selection() in R/41_explore.R run in DuckDB on every click.
+# Run: Rscript scripts/41_explore.R   (or, from this folder, quarto serve explore.qmd)
 source(here::here("R", "setup.R"))
 library(shiny)
 library(plotly)

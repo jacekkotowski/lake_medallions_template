@@ -6,13 +6,19 @@ website:
   title: "Lake template"
   sidebar:
     style: docked
-    contents:
+    contents:                  # page numbers = step numbers in R/ and scripts/
       - index.qmd
-      - 01_bronze.qmd
-      - 02_silver.qmd
-      - 03_gold.qmd
-      - 04_dashboards.qmd
-      - 05_adapt.qmd
+      - section: "1x · Ingestion"
+        contents:
+          - 10_ingest.qmd
+      - section: "2x · Lake layers"
+        contents:
+          - 20_silver.qmd
+          - 21_gold.qmd
+      - section: "4x · Presentation"
+        contents:
+          - 40_presentation.qmd
+      - 90_adapt.qmd
 
 format:
   html:

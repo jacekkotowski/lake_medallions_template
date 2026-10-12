@@ -1,7 +1,7 @@
 #!/usr/bin/env Rscript
-# render_dashboard.R — render dashboards/dashboard.qmd from the current lake, then verify it.
-# Usage: Rscript scripts/render_dashboard.R                  (after scripts/run_rebuild.R or run_daily.R)
-#        Rscript scripts/render_dashboard.R path/config.R    (another report from the same template)
+# 40_dashboard.R — step 40: render dashboards/dashboard.qmd from the current lake, then verify it.
+# Usage: Rscript scripts/40_dashboard.R                  (after scripts/run_rebuild.R or run_daily.R)
+#        Rscript scripts/40_dashboard.R path/config.R    (another report from the same template)
 # The render's exit code proves little: a dashboard can render with unlinked widgets, Totals that
 # are not totals, or every pair stacked full-width. dashboards/check_render.R parses the widgets out
 # of the HTML and checks all of that; this script then checks the size against

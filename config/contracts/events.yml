@@ -15,5 +15,5 @@ columns:
   campaign_id: {type: VARCHAR,   description: "For campaign events, the moment_id in config/calendar.csv"}
   _batch_id:   {type: VARCHAR,   nullable: false, description: "Delivery the row arrived in; also the file name prefix"}
   _ingest_ts:  {type: TIMESTAMP, nullable: false, description: "When the delivery was ingested"}
-  _source:     {type: VARCHAR,   nullable: false, allowed: [simulator, files], description: "source.kind that produced the row"}
+  _source:     {type: VARCHAR,   nullable: false, description: "source.kind that produced the row (any R/10_source_<kind>.R)"}
   event_date:  {type: DATE,      nullable: false, description: "Partition: the day of event_ts, one folder per day"}

@@ -13,8 +13,11 @@ period:
   end: "2025-12-31"        # last closed day; null = yesterday (production). Fixed here so the
                            # simulator, docs and dashboards are reproducible.
 
+pipeline:                  # the steps run_rebuild / run_daily run, in this order. Each name is a
+  steps: [bronze, silver, gold]   # function step_<name>() in a numbered R/ file (R/00_pipeline.R)
+
 source:
-  kind: simulator          # simulator | files
+  kind: simulator          # simulator | files — or any <kind> with an R/10_source_<kind>.R
   files_glob: "events_*.csv"   # source.kind = files: CSV or Parquet with the bronze source columns,
                                # relative to paths.landing
 
@@ -82,7 +85,7 @@ explore:                     # apps/explore: Shiny drill-down, like Power BI mea
     customers: n_distinct(customer_id)
     revenue_7d: sum(revenue_7d, na.rm = TRUE)
     churn_rate_30d: mean(churned_30d, na.rm = TRUE)
-  port: 4321                 # scripts/serve_explore.R serves the app on http://localhost:<port>
+  port: 4321                 # scripts/41_explore.R serves the app on http://localhost:<port>
   top_n: 25                  # bars shown per level (the largest by the chosen measure)
   id: customer_id            # one scatter point per id; a brushed group is a set of ids
   scatter:                   # the brushing chart: customers in the current drill context

@@ -1,5 +1,7 @@
 # =============================================================================
-# views.R — register the semantic layer (sql/views.sql) on a connection.
+# Step 22 · views — the semantic layer (sql/views.sql): names for every dataset, plus the label
+# views and training_table. Views are never materialised, so this step writes nothing to the lake.
+# Run: Rscript scripts/22_views.R   (registers them and prints each view's size)
 # After views_register(con, cfg) every dataset has a plain name — events, customer_day, features,
 # labels, training_table, calendar, tiers, feature_catalog, runs — for SQL or dbplyr:
 #   tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(churned_30d)
@@ -60,6 +62,22 @@ views_sql <- function(cfg, con, path = identity) {
 views_register <- function(con, cfg) {
   views_check_lake(cfg)
   DBI::dbExecute(con, views_sql(cfg, con))
-  invisible(c("events", "customer_day", "features", "calendar", "tiers", "feature_catalog", "runs",
-              "labels", "training_table"))
+  invisible(views_register_names())
+}
+
+#' Rows and columns of every registered view: what the lake holds right now
+#' @param con DBI connection with the views registered
+#' @param views view names (default: all of them)
+#' @return tibble(view, rows, columns)
+views_summary <- function(con, views = views_register_names()) {
+  tibble(view = views) |>
+    mutate(rows = map_dbl(view, \(v) tbl(con, v) |> count() |> pull(n)),
+           columns = map_int(view, \(v) length(colnames(tbl(con, v)))))
+}
+
+#' The names views_register() creates
+#' @return character vector
+views_register_names <- function() {
+  c("events", "customer_day", "features", "calendar", "tiers", "feature_catalog", "runs",
+    "labels", "training_table")
 }

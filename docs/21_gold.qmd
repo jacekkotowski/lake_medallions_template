@@ -1,6 +1,11 @@
 ---
-title: "Gold: aggregation 2 — the behavioural layer"
+title: "21–22 · Gold: aggregation 2 — the behavioural layer, and the views"
 ---
+
+| step | code | run it alone |
+|---|---|---|
+| 21 gold | `R/21_gold.R`, `R/21_features_spec.R`, `sql/gold_features.sql`, `config/features.csv` | `Rscript scripts/21_gold.R [from [to]]` |
+| 22 views | `R/22_views.R`, `sql/views.sql` (labels, `training_table`) | `Rscript scripts/22_views.R` |
 
 ```{r}
 #| include: false
@@ -82,7 +87,7 @@ DBI::dbGetQuery(fx$con, sql_preview(gold_q, "daily")) |>
 ## The nine groups, on three customers
 
 All values are as of **Sunday `r format(S, "%d %B %Y")`** and come from the fixture (see
-[Silver](02_silver.qmd) for its days). The same numbers are checked by hand in
+[Silver](20_silver.qmd) for its days). The same numbers are checked by hand in
 `tests/testthat/test-features.R`.
 
 ```{r}
@@ -181,5 +186,5 @@ tbl(demo$con, "training_table") |>
   labs(x = "days since last active", y = "churned within 30 days", fill = "tier rank")
 ```
 
-Next: [Adapt & grow](05_adapt.qmd): add your own features, point it at your data, and know what to
+Next: [Presentation](40_presentation.qmd) shows the lake to people; [Adapt & grow](90_adapt.qmd): add your own features, point it at your data, and know what to
 build next.

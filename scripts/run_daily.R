@@ -1,15 +1,12 @@
 #!/usr/bin/env Rscript
-# run_daily.R — load the days not loaded yet, one at a time (bronze -> silver -> gold on snapshot days).
+# run_daily.R — load the days not loaded yet, one at a time, through every step of config
+# pipeline.steps (gold only acts on snapshot days).
 # Usage: Rscript scripts/run_daily.R                          # catch up to period.end (null = yesterday)
 #        Rscript scripts/run_daily.R 2025-06-01               # (re)load one day
 #        Rscript scripts/run_daily.R 2025-06-01 2025-06-07    # (re)load a range
 # Exits 1 on failure; data/_meta/runs.csv records every step either way.
 source(here::here("R", "setup.R"))
-args <- as.Date(commandArgs(trailingOnly = TRUE), optional = TRUE)   # NA for anything that is not a date
-if (length(args) > 2 || anyNA(args)) {
-  cli::cli_alert_danger("usage: run_daily.R [from [to]]   (dates as YYYY-MM-DD)")
-  quit(status = 2)
-}
+args <- script_dates(commandArgs(trailingOnly = TRUE))
 days <- switch(as.character(length(args)),
   "0" = NULL,
   "1" = args[[1]],

@@ -7,24 +7,35 @@ a readable SQL file, and a one-minute test suite proves the important properties
 
 The example is a neutral business: customers who visit, buy, get contacted by marketing and move
 between tiers. The same shape fits subscriptions, retail, gaming, telecoms, health services and
-B2B usage. `docs/05_adapt.qmd` shows what to change.
+B2B usage. `docs/90_adapt.qmd` shows what to change.
 
 ```
-source (simulator | files) -> BRONZE events -> SILVER customer_day -> GOLD features per snapshot -> views (labels, training_table)
-                                  as delivered    aggregation 1:        aggregation 2: days <= S        -> dashboards, docs, models
-                                                  events -> day         -> customer x snapshot S
+ 10 source      11 bronze        20 silver            21 gold                     22 views              40 dashboard
+(simulator|  -> events        -> customer_day      -> features per snapshot S  -> labels,            -> 41 explore app
+ files|...)     as delivered     aggregation 1:       aggregation 2: days <= S    training_table
+                                 events -> day        -> customer x S
 ```
+
+Each step has one number, used three times: `R/20_silver.R` (the code), `scripts/20_silver.R`
+(run it alone) and `docs/20_silver.qmd` (the explanation). Tens are stages: 0x infrastructure,
+1x ingestion and quality, 2x lake layers, 3x data science, 4x presentation. The steps that run
+are a list in `config/config.yml` (`pipeline.steps`), and a new data source is one new file
+`R/10_source_<kind>.R`.
 
 ## Quick start
 
 ```bash
 Rscript scripts/00_install.R         # once per machine: the exact package versions of renv.lock
 Rscript scripts/run_rebuild.R        # a year of simulated data, 2 000 customers: ~10 s
+Rscript scripts/22_views.R           # what the lake holds now
 Rscript scripts/run_tests.R          # about a minute
-Rscript scripts/render_dashboard.R   # dashboards/dashboard.html, verified
+Rscript scripts/40_dashboard.R       # dashboards/dashboard.html, verified
+Rscript scripts/41_explore.R         # the Shiny drill-down app, opens a browser
 quarto render docs/                  # the teaching site (docs/_site/index.html)
-Rscript scripts/serve_explore.R      # the Shiny drill-down app, opens a browser
 ```
+
+Or step by step: `11_bronze.R`, `20_silver.R`, `21_gold.R`, `22_views.R` (each takes an optional
+`from [to]` date range).
 
 ```r
 source("R/setup.R")
@@ -61,13 +72,13 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `config/features.csv` | one row per feature |
 | `config/calendar.csv` | marketing moments: campaigns, holidays, seasons |
 | `config/contracts/*.yml` | shape and meaning of every dataset, checked on every write |
-| `R/` | the pipeline, loaded by `source("R/setup.R")` |
-| `sql/` | every transformation, one named CTE per step |
-| `scripts/` | `run_rebuild.R`, `run_daily.R`, `run_tests.R`, `render_dashboard.R` |
-| `tests/testthat/` | 109 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
+| `R/` | one numbered file per step (`00_` infrastructure … `41_explore.R`), loaded by `source("R/setup.R")` |
+| `sql/` | the SQL templates of the steps, one named CTE per responsibility |
+| `scripts/` | `00_install.R`; one script per step (`11_bronze.R` … `41_explore.R`); `run_rebuild.R`, `run_daily.R`, `run_tests.R` |
+| `tests/testthat/` | 117 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
 | `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
-| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/serve_explore.R` |
-| `docs/` | the teaching site: Start here, Bronze, Silver, Gold, Dashboards, Adapt & grow |
+| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/41_explore.R` |
+| `docs/` | the teaching site, one page per step: Ingestion, Silver, Gold, Presentation, Adapt & grow |
 | `archive/shaper/` | archived, self-contained: Shaper (SQL-file BI server) in Docker over the same views. Works; see its README |
 | `.claude/skills/` | add-feature, adapt-to-new-domain, run-and-debug, and the two dashboard skills |
 | `archive/casino_v1/` | the original casino project this was distilled from (read-only; tag `casino-v1` runs it) |
@@ -87,5 +98,5 @@ in both directions.
 Shaper, a live BI server over the same views, was tried and archived in `archive/shaper/`: on
 Windows it needs Docker, WSL2 and a snapshot step, which isn't lean (DECISIONS 2026-10-12).
 
-Next steps live in `docs/05_adapt.qmd` ("What to build next"): a model, and incremental state for
+Next steps live in `docs/90_adapt.qmd` ("What to build next"): a model, and incremental state for
 very large histories.

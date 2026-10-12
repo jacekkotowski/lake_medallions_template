@@ -8,10 +8,10 @@ chart of weekly revenue. For interactive, server-side exploration see `apps/expl
 ## Commands
 ```bash
 Rscript scripts/run_rebuild.R          # the lake first (the dashboard reads its views)
-Rscript scripts/render_dashboard.R     # render + check_render.R + size budget; exit 1 on any failure
+Rscript scripts/40_dashboard.R         # render + check_render.R + size budget; exit 1 on any failure
 ```
 The render exits 0 even when linking is broken, Totals do not add up, or every pair stacks
-full-width. **A change is done only when `render_dashboard.R` prints all PASS.** Brushing itself
+full-width. **A change is done only when `40_dashboard.R` prints all PASS.** Brushing itself
 needs a browser. Open `dashboards/dashboard.html` (self-contained, no server needed) and
 brush in a Total tab and a deepest tab, in both directions.
 

@@ -1,6 +1,11 @@
 ---
-title: "Dashboards: from the lake to a linked, offline report"
+title: "40–41 · Presentation: a linked offline report, and an app to explore"
 ---
+
+| step | code | run it |
+|---|---|---|
+| 40 dashboard | `dashboards/dashboard.qmd` (+ vendored `dashboards/R/dashboard.R`) | `Rscript scripts/40_dashboard.R` |
+| 41 explore | `apps/explore/explore.qmd`, logic in `R/41_explore.R` | `Rscript scripts/41_explore.R` |
 
 ```{r}
 #| include: false
@@ -24,7 +29,7 @@ This template uses the **drill-down pattern** of the RD_Quarto_Example project. 
 projects share one pattern. `dashboards/CLAUDE.md` has the rules and gotchas.
 
 ```bash
-Rscript scripts/render_dashboard.R    # render dashboards/dashboard.html, then verify it
+Rscript scripts/40_dashboard.R    # render dashboards/dashboard.html, then verify it
 ```
 
 ## What it shows
@@ -81,14 +86,14 @@ weekly |>
 | another hierarchy (e.g. tier → segment → channel) | `categories`, plus the column in the read chunk's `group_by()` |
 | another measure on the y axis | `y_var`, plus the measure in `measures` and the read chunk |
 | bars instead of bubbles | `panel_builder <- linked_table_bar` |
-| a second report from the same template | a small R file passed as `Rscript scripts/render_dashboard.R my_config.R` |
+| a second report from the same template | a small R file passed as `Rscript scripts/40_dashboard.R my_config.R` |
 
-After any change, `render_dashboard.R` must print all PASS. Then brush once in a browser: the
+After any change, `40_dashboard.R` must print all PASS. Then brush once in a browser: the
 JSON cannot show whether linking works.
 
 ## Interactive exploration
 
 The dashboard is a file to send. To explore, run the Shiny app in `apps/explore/`
-(`Rscript scripts/serve_explore.R`): click bars to drill down, brush customers in a scatter, and
+(`Rscript scripts/41_explore.R`): click bars to drill down, brush customers in a scatter, and
 compare every measure for that group with the rest. It queries DuckDB on every click, so
 customer-level rows never leave the lake.

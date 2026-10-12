@@ -1,9 +1,9 @@
 # =============================================================================
-# features_spec.R — the feature spec: config/features.csv -> one validated row per feature, each
+# Step 21 · gold: the feature spec — config/features.csv -> one validated row per feature, each
 # compiled to one SQL expression for sql/gold_features.sql.
 # Inputs:    config/features.csv (name, group, family, column, windows, where, expression, description)
 # Outputs:   a tibble, one row per feature, with its `sql`
-# Called by: setup.R (spec_load at startup, so a bad spec fails fast), gold.R, tests
+# Called by: setup.R (spec_load at startup, so a bad spec fails fast), 21_gold.R, tests
 #
 # Families, one SQL template each. Inside aggregates the rows are the customer's silver days up to
 # the snapshot date s.snapshot_date; {condition} is the window and/or the `where` event filter.

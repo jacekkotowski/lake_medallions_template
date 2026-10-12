@@ -1,6 +1,10 @@
 ---
-title: "Silver: aggregation 1 — events become days"
+title: "20 · Silver: aggregation 1 — events become days"
 ---
+
+| step | code | run it alone |
+|---|---|---|
+| 20 silver | `R/20_silver.R`, `sql/silver_customer_day.sql` | `Rscript scripts/20_silver.R [from [to]]` |
 
 ```{r}
 #| include: false
@@ -102,4 +106,4 @@ also the data dictionary:
 contract_load("customer_day") |> contract_columns() |> select(column, type, description) |> knitr::kable()
 ```
 
-Next: [Gold](03_gold.qmd) turns days into behaviour as of a date.
+Next: [Gold](21_gold.qmd) turns days into behaviour as of a date.

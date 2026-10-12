@@ -54,6 +54,42 @@ test_that("every step is logged to runs.csv, and a failure names its step and is
   expect_match(tail(runs$message, 1), "tenure_days")
 })
 
+test_that("config pipeline.steps decides which steps run, in which order", {
+  cfg <- fixture_cfg()
+  cfg$pipeline$steps <- list("bronze", "silver")            # no gold
+  steps <- run_rebuild(cfg, spec)
+  expect_equal(steps$step, c("wipe", "bronze", "silver"))
+  expect_false(dir.exists(lake_dir(cfg, "gold", "features")))
+
+  cfg$pipeline$steps <- list("bronze", "platinum")
+  expect_error(run_rebuild(cfg, spec), "no step_platinum")
+})
+
+test_that("a day that is not a snapshot date logs gold as skipped", {
+  cfg <- fixture_cfg()
+  run_rebuild(cfg, spec, date_to = as.Date("2025-01-20"))
+  steps <- run_daily(cfg, spec, days = as.Date("2025-01-21"))   # a Tuesday
+  expect_equal(steps$status, c("ok", "ok", "skipped"))
+  expect_equal(steps$step, c("bronze", "silver", "gold"))
+})
+
+test_that("a new kind of source is one function source_from_<kind>(), found by name", {
+  cfg <- fixture_cfg()
+  # a toy "system": the fixture file, read through a function that config can name
+  assign("source_from_toy", \(con, cfg, date_from, date_to) {
+    cfg$source$kind <- "files"
+    source_from_files(con, cfg, date_from, date_to)
+  }, envir = globalenv())
+  withr::defer(rm("source_from_toy", envir = globalenv()))
+  cfg$source$kind <- "toy"
+  expect_true("toy" %in% source_kinds())
+  steps <- run_rebuild(cfg, spec)
+  expect_equal(steps$rows[steps$step == "silver"], 12)          # the same lake as from "files"
+
+  cfg$source$kind <- "nowhere"
+  expect_error(run_rebuild(cfg, spec), "R/10_source_nowhere.R")
+})
+
 test_that("lake_wipe refuses to delete a folder outside the project and the temp directory", {
   cfg2 <- cfg
   # beside the project, so outside it on any OS; a folder that does not exist, so a bug deletes nothing

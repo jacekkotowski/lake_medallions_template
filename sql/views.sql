@@ -1,6 +1,6 @@
 -- =============================================================================
 -- views.sql — the semantic layer: one name per dataset, used by tests, docs, dashboards and any
--- DuckDB tool. Registered on a connection by R/views.R (views_register()).
+-- DuckDB tool. Registered on a connection by R/22_views.R (views_register()).
 -- Labels are views, never materialised: they are recomputed from silver on every read, so they are
 -- always as fresh as the lake and can never go stale.
 -- Placeholders: events_scan, customer_day_scan, features_scan, calendar_file, tier_rows,

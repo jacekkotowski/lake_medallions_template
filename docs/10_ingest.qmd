@@ -1,6 +1,11 @@
 ---
-title: "Bronze: land the data as delivered"
+title: "10–11 · Ingestion: land the data as delivered"
 ---
+
+| step | code | run it alone |
+|---|---|---|
+| 10 source | `R/10_source.R` + one `R/10_source_<kind>.R` per kind of source | (called by bronze) |
+| 11 bronze | `R/11_bronze.R` | `Rscript scripts/11_bronze.R [from [to]]` |
 
 ```{r}
 #| include: false
@@ -14,15 +19,19 @@ edited. When a number further down looks wrong, you can always walk it back to t
 
 ## Where events come from
 
-`R/source.R` has one interface, `source_fetch(con, cfg, date_from, date_to)`, with two
-implementations chosen by `config: source.kind`:
+`R/10_source.R` has one interface, `source_fetch(con, cfg, date_from, date_to)`. It calls
+`source_from_<kind>()` for the `<kind>` named in `config: source.kind`, and each kind lives in its
+own file:
 
-* `simulator`: deterministic synthetic events (`sql/simulator_events.sql`). Every random-looking
-  choice is a hash of (customer, day, name), so the same config always gives the same rows.
-* `files`: CSV or Parquet exports dropped in `data/landing/`. Any system that can export a file
-  can feed the lake.
+* `R/10_source_simulator.R`: deterministic synthetic events (`sql/simulator_events.sql`). Every
+  random-looking choice is a hash of (customer, day, name), so the same config always gives the
+  same rows.
+* `R/10_source_files.R`: CSV or Parquet exports dropped in `data/landing/`. Any system that can
+  export a file can feed the lake.
 
-Both return the source columns of the bronze contract:
+A new system (a database, an API export) is one more file, `R/10_source_<kind>.R`, defining
+`source_from_<kind>()`; nothing else changes. Every kind returns the source columns of the bronze
+contract:
 
 ```{r}
 source_columns() |> select(column, type, description) |> knitr::kable()
@@ -95,4 +104,4 @@ bronze_ingest(con, cfg, as.Date("2025-01-05"), as.Date("2025-01-05"), force = TR
 # data/lake/bronze/events/event_date=2025-01-05/20251011T..._files_0.parquet   <- second delivery
 ```
 
-Next: [Silver](02_silver.qmd) turns these rows into one row per customer per day.
+Next: [Silver](20_silver.qmd) turns these rows into one row per customer per day.

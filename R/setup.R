@@ -2,6 +2,8 @@
 # setup.R — load packages, the configuration and every pipeline function.
 # Usage:     source("R/setup.R")   (from the project root; scripts, tests and docs start here)
 # Produces:  `cfg` (config/config.yml with absolute paths and Date periods) + all functions in R/
+# The files are numbered by stage and sourced in that order:
+#   00 infrastructure · 10 ingestion and quality · 20 lake layers · 30 data science · 40 presentation
 # =============================================================================
 suppressPackageStartupMessages({
   library(DBI)
@@ -45,7 +47,7 @@ here::here("R") |>
   sort() |>
   walk(\(f) source(f, encoding = "UTF-8"))
 
-spec <- spec_load(cfg)   # config/features.csv, validated and compiled (R/features_spec.R)
+spec <- spec_load(cfg)   # config/features.csv, validated and compiled (R/21_features_spec.R)
 
 cli::cli_alert_success(
   "{cfg$project} loaded: source = {cfg$source$kind}, period {cfg$period$start} .. {cfg$period$end}, {nrow(spec)} features")

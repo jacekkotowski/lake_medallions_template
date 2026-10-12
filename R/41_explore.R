@@ -1,5 +1,6 @@
 # =============================================================================
-# explore.R — DAX-style drill-down in dplyr: measures evaluated in a filter context.
+# Step 41 · explore — the Shiny app's logic. DAX-style drill-down in dplyr: measures evaluated in
+# a filter context.
 # A measure is a summary expression (config explore.measures). The filter context is the list of
 # values picked so far along config explore.hierarchy; drill() filters by them and summarises the
 # measures by the next level. A brushed group of ids (explore.id) is one more filter:

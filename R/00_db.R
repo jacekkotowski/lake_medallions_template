@@ -1,5 +1,5 @@
 # =============================================================================
-# db.R — the DuckDB connection and SQL-file rendering.
+# 00 · db — infrastructure: the DuckDB connection and SQL-file rendering.
 # Inputs:    cfg$engine; templates in sql/*.sql with {placeholders} (glue syntax — a literal brace in
 #            SQL, e.g. a struct {'a': 1}, is written {{'a': 1}} in the file)
 # Outputs:   a DBI connection; rendered SQL for DBI::dbExecute() / DBI::dbGetQuery()

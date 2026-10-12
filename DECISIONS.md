@@ -308,5 +308,39 @@ steps, RD_churn's data science merged in, renv, drill paths chosen in the app.
   embedded, did not link with crosstalk, and the Shiny app now covers self-service exploration.
   perspectiveR is no longer a dependency. The dashboard's browse check no longer needs Python's
   http.server: `dashboard.html` is self-contained.
-* `.gitignore`: duplicate `.Rproj.user` lines and the stale `execute01.txt` entry removed.
+* `.gitignore`: duplicate `.Rproj.user` lines removed. `execute01.txt` (a stale v1 prompt note,
+  already out of the repo) deleted, and its ignore line with it.
 * **Verified:** 109 expectations pass inside the renv library (golden 6/6, portability 1/1).
+
+## 2026-10-12 — Cleanup phase 2: numbered, modular steps
+
+The user asked for steps that are not only numbered but modular: easy to adapt to a new business
+and easy to learn.
+
+* **One number, three places.** `R/NN_<step>.R` (code), `scripts/NN_<step>.R` (run it alone),
+  `docs/NN_<step>.qmd` (explain it). Numbered by tens per stage: 0x infrastructure, 1x ingestion
+  and quality, 2x lake layers, 3x data science, 4x presentation, 90 adapt. The gaps let a new step
+  fit in without renumbering. `setup.R` sources the files in that order.
+* **Steps are a list in config.** A step is `step_<name>(ctx, date_from, date_to)`; `ctx` carries
+  the connection, config and feature spec. `pipeline.steps: [bronze, silver, gold]` decides which
+  run in `run_rebuild()` / `run_daily()` and in which order; `run_steps()` runs some of them
+  without wiping (the numbered scripts). A step returning NULL had nothing to do and is logged as
+  `skipped` (gold on a day that is not a snapshot date — previously not logged at all).
+* **Sources are found by name.** `source_fetch()` calls `source_from_<source.kind>()`; each kind
+  is its own file (`R/10_source_simulator.R`, `R/10_source_files.R`). A new system is one new file;
+  a missing one is reported with the file to create. To make that true, the events contract no
+  longer lists allowed `_source` values (lineage: whatever kind produced the batch).
+* **Files split:** the run log moved from `pipeline.R` to `R/00_run_log.R`, so both stay short.
+* **Renames:** `render_dashboard.R` → `scripts/40_dashboard.R`, `serve_explore.R` →
+  `scripts/41_explore.R`; docs `01_bronze/02_silver/03_gold/04_dashboards/05_adapt` →
+  `10_ingest/20_silver/21_gold/40_presentation/90_adapt`, grouped by stage in the sidebar.
+  `scripts/22_views.R` registers the views and prints what the lake holds.
+* **Pipeline loops are `for` loops.** `purrr::iwalk()` wrapped a step's error in its own
+  "In index: i" error, so the failing step's name was lost (the test caught it). CLAUDE.md rule 8.
+* **Step file headers** follow one template: Reads · Writes · Checks · Config · Adapt · Run ·
+  Called by (CLAUDE.md rule 3).
+* **No logic changed:** golden outputs identical. New tests: `pipeline.steps` controls which steps
+  run; an unknown step names the missing function; a non-snapshot day logs gold as skipped; a new
+  source kind works by defining one function.
+* **Verified:** 117 expectations; docs render; `40_dashboard.R` 8/8 PASS; the step scripts run
+  alone on the real lake and reject a malformed date with exit status 2.

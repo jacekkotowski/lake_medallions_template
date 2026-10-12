@@ -27,9 +27,6 @@ apps/**/*_files/
 apps/**/.quarto/
 **/*.quarto_ipynb
 
-# Local scratch
-execute01.txt
-
 # Personal Claude Code settings (machine-specific paths)
 .claude/settings.local.json
 

@@ -1,13 +1,13 @@
 -- =============================================================================
 -- simulator_events.sql — synthetic source events for the days [date_from, date_to].
 -- Deterministic: every "random" choice is draw(key1, key2, 'name'), a hash mapped to [0, 1) (macro
--- created in R/source.R). The same config always yields the same rows, and generating one day alone
+-- created in R/10_source_simulator.R). The same config always yields the same rows, and generating one day alone
 -- gives exactly the rows that day has inside a longer range — which daily runs rely on.
 -- Story: customers join over the first months and follow one of five profiles; they move between
 -- tiers; when a campaign starts we contact some of them and some respond (and are more active
 -- afterwards); churners stop for good. The data is deliberately a little dirty — duplicate
 -- deliveries and broken amounts — so silver has real work to do.
--- Inputs (temp objects created by R/source.R): table sim_profiles, macro draw().
+-- Inputs (temp objects created by R/10_source_simulator.R): table sim_profiles, macro draw().
 -- Placeholders: date_from, date_to, period_start, n_customers, n_profiles, first_customer_id,
 --   join_window_days, churn_min, churn_max, tier_change_share, tiers, contact_share, response_boost,
 --   holiday_effect, season_effect, refund_share, support_share, duplicate_share,

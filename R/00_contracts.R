@@ -1,10 +1,11 @@
 # =============================================================================
-# contracts.R — check rows against a dataset's YAML contract, reporting every violation at once.
+# 00 · contracts — infrastructure: check rows against a dataset's YAML contract, reporting every
+# violation at once. The hard data-quality gate: a violation stops the run.
 # Inputs:    config/contracts/<name>.yml (key, columns: type, nullable, allowed, min, max, description)
 #            and a SQL query producing the rows to check
 # Outputs:   the checks as a tibble (invisibly), or an error of class "contract_error" whose
 #            $violations tibble lists column · check · bad_rows
-# Called by: bronze.R, silver.R, features.R before every write; tests
+# Called by: 11_bronze, 20_silver, 21_gold before every write; tests
 # =============================================================================
 
 #' Read a contract

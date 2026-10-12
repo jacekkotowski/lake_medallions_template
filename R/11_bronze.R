@@ -1,12 +1,24 @@
 # =============================================================================
-# bronze.R — land source events in the lake exactly as delivered, plus lineage columns.
+# Step 11 · bronze — land source events in the lake exactly as delivered, plus lineage columns.
 # Bronze is append-only: each delivery (batch) is its own file per day and is never edited.
 # A day already in bronze is skipped, unless force = TRUE (a re-delivery: a second batch is added
 # and silver keeps the latest copy of every event).
-# Inputs:    source_fetch() rows; config/contracts/events.yml
-# Outputs:   data/lake/bronze/events/event_date=YYYY-MM-DD/<batch_id>_0.parquet
-# Called by: pipeline.R; tests
+# Reads:   source_fetch() (R/10_source*.R)
+# Writes:  data/lake/bronze/events/event_date=YYYY-MM-DD/<batch_id>_0.parquet
+# Checks:  config/contracts/events.yml on every delivery (a violation stops the run)
+# Config:  source.kind
+# Adapt:   other event columns = config/contracts/events.yml; bronze itself never changes
+# Run:     Rscript scripts/11_bronze.R [from [to]]      (or as part of run_rebuild / run_daily)
+# Called by: step_bronze() via the pipeline (R/00_pipeline.R); tests
 # =============================================================================
+
+#' Pipeline step "bronze": ingest a date range
+#' @param ctx pipeline context from `pipeline_context()`
+#' @param date_from,date_to Date range, inclusive
+#' @return tibble(date, rows) of the partitions written
+step_bronze <- function(ctx, date_from, date_to) {
+  bronze_ingest(ctx$con, ctx$cfg, date_from, date_to)
+}
 
 #' Ingest the source events of a date range into bronze
 #'

@@ -43,18 +43,24 @@ flowchart LR
   L --> D[dashboards, models]
 ```
 
-| layer | one row per | job | page |
-|---|---|---|---|
-| bronze `events` | delivered event | keep the source exactly as it arrived (append-only) | [Bronze](01_bronze.qmd) |
-| silver `customer_day` | customer × day | clean, deduplicate, **aggregate events into a day** | [Silver](02_silver.qmd) |
-| gold `features` | customer × snapshot date | **aggregate days into behaviour as of the date** | [Gold](03_gold.qmd) |
-| views `labels`, `training_table` | customer × snapshot date | what happened afterwards, honestly censored | [Gold](03_gold.qmd#labels) |
+| step | layer | one row per | job | page |
+|---|---|---|---|---|
+| 10–11 | bronze `events` | delivered event | keep the source exactly as it arrived (append-only) | [Ingestion](10_ingest.qmd) |
+| 20 | silver `customer_day` | customer × day | clean, deduplicate, **aggregate events into a day** | [Silver](20_silver.qmd) |
+| 21 | gold `features` | customer × snapshot date | **aggregate days into behaviour as of the date** | [Gold](21_gold.qmd) |
+| 22 | views `labels`, `training_table` | customer × snapshot date | what happened afterwards, honestly censored | [Gold](21_gold.qmd#labels) |
+| 40–41 | dashboard, explore app | — | show it to people | [Presentation](40_presentation.qmd) |
 
-## Five commands
+The step number is the same in `R/`, `scripts/` and these pages: `R/20_silver.R` is run alone by
+`scripts/20_silver.R` and explained in `20_silver.qmd`.
+
+## The commands
 
 ```bash
+Rscript scripts/00_install.R      # once per machine: the exact package versions (renv)
 Rscript scripts/run_rebuild.R     # the whole lake from config period.start (simulator: ~10 s)
 Rscript scripts/run_daily.R       # load the days not loaded yet (every morning)
+Rscript scripts/20_silver.R       # one step alone (11_bronze, 20_silver, 21_gold, 22_views)
 Rscript scripts/run_tests.R       # the test suite (about a minute)
 quarto render docs/               # this site
 ```
@@ -88,13 +94,14 @@ tbl(demo$con, "training_table") |>
 | you want to … | look at |
 |---|---|
 | change a path, date, threshold, tier ladder or horizon | `config/config.yml` |
-| add or change a behavioural feature | `config/features.csv` ([Gold](03_gold.qmd)) |
+| add or change a behavioural feature | `config/features.csv` ([Gold](21_gold.qmd)) |
+| add, remove or reorder a processing step | `config: pipeline.steps` ([Adapt & grow](90_adapt.qmd)) |
 | change campaigns, holidays, seasons | `config/calendar.csv` |
 | see the shape and meaning of every column | `config/contracts/*.yml` |
 | read the SQL of a layer | `sql/` |
 | read exactly what the feature engine compiled | `data/_meta/features_compiled.sql` |
 | see what ran and how long it took | `data/_meta/runs.csv` (also the `runs` view) |
-| adapt it to your business | [Adapt & grow](05_adapt.qmd) |
+| adapt it to your business | [Adapt & grow](90_adapt.qmd) |
 
 ## Glossary
 

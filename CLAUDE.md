@@ -5,10 +5,21 @@ behavioural features per customer × snapshot date → label views → Quarto da
 R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the specification.
 `DECISIONS.md` logs every decision and deviation.
 
+## Steps: one number, three places
+Every processing step has one number, used in `R/NN_<step>.R` (the code), `scripts/NN_<step>.R`
+(run it alone) and `docs/NN_<step>.qmd` (explain it). Tens are stages: **0x** infrastructure
+(`00_db`, `00_lake`, `00_contracts`, `00_run_log`, `00_pipeline`), **1x** ingestion and quality
+(`10_source` + `10_source_<kind>`, `11_bronze`), **2x** lake layers (`20_silver`, `21_gold`,
+`22_views`), **3x** data science, **4x** presentation (`40_dashboard`, `41_explore`), **90** adapt.
+A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, rows) or NULL
+(skipped); `config: pipeline.steps` lists which run, in order. A new source kind is one file
+`R/10_source_<kind>.R` defining `source_from_<kind>()`.
+
 ## Where things live (one place each)
 | what | where |
 |---|---|
 | every path, date, threshold, setting | `config/config.yml` (loaded into `cfg` by `R/setup.R`) |
+| which steps run, in which order | `config: pipeline.steps` (`R/00_pipeline.R`) |
 | behavioural features (one row each, in 9 groups) | `config/features.csv` |
 | marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
 | dataset shapes + column meanings | `config/contracts/*.yml` |
@@ -27,19 +38,23 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
 1. Load with `source("R/setup.R")` from the project root. The pipeline's `library()` calls live
    there only. `docs/_common.R` and `dashboards/dashboard.qmd` load their own extras on top.
 2. Never hard-code a path, date, threshold or column list in `R/` or `sql/`. It belongs in config.
-3. Every file starts with a header comment (purpose · inputs · outputs · called by). Every function
+3. Every file starts with a header comment. A step file uses: `Step NN · name — purpose`, then
+   `Reads · Writes · Checks · Config · Adapt · Run · Called by`; others: purpose · inputs ·
+   outputs · called by. Every function
    has a roxygen `@param` / `@return`. Keep files under ~200 lines (the simulator SQL is the
    exception).
 4. SQL: one CTE per responsibility. Comment every use of `QUALIFY`, `FILTER (WHERE)`, `TRY_CAST`,
    `LAG/LEAD`, `arg_max`, and hive partitioning. Pass values with `glue::glue_sql()`; never paste
    user values into SQL.
-5. Writes to the lake go through `R/lake.R` only (DuckDB `COPY … PARTITION_BY`). One folder per
+5. Writes to the lake go through `R/00_lake.R` only (DuckDB `COPY … PARTITION_BY`). One folder per
    partition date; rewriting a date replaces only that folder.
 6. Features may only use silver rows with `activity_date <= snapshot_date`. The no-leakage test
    guards this. Labels are views and are never materialised.
 7. Determinism: the simulator uses `hash(...)`, never `random()`. Use `withr::with_seed` in tests
    only.
-8. Runners (`scripts/run_*.R`) run via `Rscript` from the project root and exit non-zero on failure.
+8. Scripts (`scripts/run_*.R`, `scripts/NN_*.R`) run via `Rscript` from the project root and exit
+   non-zero on failure. Pipeline loops are `for` loops, not purrr: purrr wraps a step's error in
+   "In index: i" and hides which step failed.
 9. Dependencies:
    - pipeline: DBI, duckdb, dplyr, dbplyr, tidyr, purrr, tibble, readr, stringr, glue, yaml, here,
      cli;
@@ -62,10 +77,11 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
   holds the silver/gold/label outputs a rewrite must reproduce; regenerate with
   `Rscript tests/make_golden.R` only for an intended change, with a `DECISIONS.md` entry.
 - `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
-  features, SQL or config.
+  features, SQL or config. One step alone: `Rscript scripts/20_silver.R [from [to]]`, and
+  `Rscript scripts/22_views.R` prints what the lake holds.
 - After changing `config/features.csv`, read `data/_meta/features_compiled.sql` to see exactly what
   runs.
-- `Rscript scripts/render_dashboard.R`: done only when every check prints PASS. Dashboard rules
+- `Rscript scripts/40_dashboard.R`: done only when every check prints PASS. Dashboard rules
   and gotchas are in `dashboards/CLAUDE.md`.
 - `quarto render docs/`: the teaching site.
 
