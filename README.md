@@ -18,10 +18,12 @@ source (simulator | files) -> BRONZE events -> SILVER customer_day -> GOLD featu
 ## Quick start
 
 ```bash
+Rscript scripts/00_install.R         # once per machine: the exact package versions of renv.lock
 Rscript scripts/run_rebuild.R        # a year of simulated data, 2 000 customers: ~10 s
 Rscript scripts/run_tests.R          # about a minute
 Rscript scripts/render_dashboard.R   # dashboards/dashboard.html, verified
 quarto render docs/                  # the teaching site (docs/_site/index.html)
+Rscript scripts/serve_explore.R      # the Shiny drill-down app, opens a browser
 ```
 
 ```r
@@ -62,9 +64,9 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `R/` | the pipeline, loaded by `source("R/setup.R")` |
 | `sql/` | every transformation, one named CTE per step |
 | `scripts/` | `run_rebuild.R`, `run_daily.R`, `run_tests.R`, `render_dashboard.R` |
-| `tests/testthat/` | 96 expectations, including a hand-computed 3-customer fixture |
-| `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example) and a perspectiveR explorer |
-| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`): click a bar to go a level down; measures and hierarchy in config `explore:`. Run `cd apps/explore; quarto serve explore.qmd` |
+| `tests/testthat/` | 109 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
+| `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
+| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/serve_explore.R` |
 | `docs/` | the teaching site: Start here, Bronze, Silver, Gold, Dashboards, Adapt & grow |
 | `archive/shaper/` | archived, self-contained: Shaper (SQL-file BI server) in Docker over the same views. Works; see its README |
 | `.claude/skills/` | add-feature, adapt-to-new-domain, run-and-debug, and the two dashboard skills |

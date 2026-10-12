@@ -16,6 +16,7 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
 | the semantic layer (views used by everything downstream) | `sql/views.sql` |
 | compiled feature SQL + expanded catalog (generated) | `data/_meta/features_compiled.sql`, `data/_meta/feature_catalog.csv` |
 | run log | `data/_meta/runs.csv` |
+| package versions (renv) | `renv.lock`, restored by `scripts/00_install.R` |
 | archived: Shaper in Docker (self-contained, not loaded by `R/setup.R`) | `archive/shaper/` (its `README.md`) |
 
 ## Rules
@@ -44,8 +45,9 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
      cli;
    - tests and docs: testthat, withr, quarto, ggplot2 and knitr (docs charts and tables);
    - dashboards only: ggplot2, crosstalk, plotly, reactable, reactablefmtr, htmltools; plus
-     perspectiveR for `dashboards/explore.qmd` and rvest/jsonlite/rmarkdown for its render check.
-   - apps only: shiny and ggplot2 (`apps/explore/`).
+     rvest/jsonlite/rmarkdown for its render check.
+   - apps only: shiny and plotly (`apps/explore/`);
+   - project library: renv (versions pinned in `renv.lock`).
 
    Anything else needs a `DECISIONS.md` entry first.
 10. `archive/` is read-only reference: the v1 casino project and the Shaper experiment
@@ -54,7 +56,11 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
 11. Work on a branch; never push or merge into `main` without the user.
 
 ## Verify
-- `Rscript scripts/run_tests.R`: the whole suite, about a minute.
+- `Rscript scripts/00_install.R`: once per machine; renv restores the exact versions of `renv.lock`.
+  After adding a package: `renv::snapshot()` and commit `renv.lock`.
+- `Rscript scripts/run_tests.R`: the whole suite, about a minute. `tests/testthat/fixtures/golden/`
+  holds the silver/gold/label outputs a rewrite must reproduce; regenerate with
+  `Rscript tests/make_golden.R` only for an intended change, with a `DECISIONS.md` entry.
 - `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
   features, SQL or config.
 - After changing `config/features.csv`, read `data/_meta/features_compiled.sql` to see exactly what

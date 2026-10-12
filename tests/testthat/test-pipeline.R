@@ -56,6 +56,7 @@ test_that("every step is logged to runs.csv, and a failure names its step and is
 
 test_that("lake_wipe refuses to delete a folder outside the project and the temp directory", {
   cfg2 <- cfg
-  cfg2$paths$lake <- "C:/Windows"
+  # beside the project, so outside it on any OS; a folder that does not exist, so a bug deletes nothing
+  cfg2$paths$lake <- file.path(dirname(here::here()), "lake_wipe_must_refuse_this")
   expect_error(lake_wipe(cfg2), "Refusing")
 })

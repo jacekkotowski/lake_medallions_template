@@ -1,11 +1,10 @@
-# R / RStudio
-.Rproj.user/
+# R / RStudio (RStudio re-adds ".Rproj.user" when that exact line is missing)
+.Rproj.user
 .Rhistory
 .RData
 .Ruserdata
-renv/library/
 
-# The lake, landing zone and run metadata are build output (scripts/run_rebuild.R recreates them)
+# The lake, landing zone, models and run metadata are build output (scripts/run_rebuild.R recreates them)
 data/
 
 # The v1 lake, moved into the archive (210 MB; regenerable from tag casino-v1)
@@ -33,14 +32,8 @@ execute01.txt
 
 # Personal Claude Code settings (machine-specific paths)
 .claude/settings.local.json
-.Rproj.user
-.Rproj.user
 
 # Shaper extra (archived): generated views, the standalone page's output
 archive/shaper/init.sql
 archive/shaper/shaper.html
 archive/shaper/shaper_files/
-.Rproj.user
-.Rproj.user
-.Rproj.user
-.Rproj.user

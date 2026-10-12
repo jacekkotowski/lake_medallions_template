@@ -86,9 +86,9 @@ weekly |>
 After any change, `render_dashboard.R` must print all PASS. Then brush once in a browser: the
 JSON cannot show whether linking works.
 
-## A self-service explorer (optional)
+## Interactive exploration
 
-`dashboards/explore.qmd` puts one snapshot of `training_table` into **perspectiveR** (FINOS
-Perspective): drag columns to group, split, filter and chart, with nothing pre-built. It cannot
-travel as one file and must be opened through a server (`quarto preview dashboards/explore.qmd`).
-`dashboards/CLAUDE.md` records how that was tested.
+The dashboard is a file to send. To explore, run the Shiny app in `apps/explore/`
+(`Rscript scripts/serve_explore.R`): click bars to drill down, brush customers in a scatter, and
+compare every measure for that group with the rest. It queries DuckDB on every click, so
+customer-level rows never leave the lake.

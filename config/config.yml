@@ -82,7 +82,13 @@ explore:                     # apps/explore: Shiny drill-down, like Power BI mea
     customers: n_distinct(customer_id)
     revenue_7d: sum(revenue_7d, na.rm = TRUE)
     churn_rate_30d: mean(churned_30d, na.rm = TRUE)
+  port: 4321                 # scripts/serve_explore.R serves the app on http://localhost:<port>
   top_n: 25                  # bars shown per level (the largest by the chosen measure)
+  id: customer_id            # one scatter point per id; a brushed group is a set of ids
+  scatter:                   # the brushing chart: customers in the current drill context
+    x_axis: days_since_last_active
+    y_axis: revenue_90d    # not "y:" — YAML reads a bare y as TRUE
+    max_points: 5000         # the largest by y_axis are drawn; measures still use every customer
 
 engine:
   threads: null              # null = DuckDB default (all cores)

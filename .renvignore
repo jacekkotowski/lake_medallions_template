@@ -1,0 +1,5 @@
+# renv: folders whose code is not part of the project (archived experiments, build output)
+archive/
+data/
+docs/_site/
+docs/_freeze/

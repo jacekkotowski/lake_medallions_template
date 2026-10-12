@@ -260,3 +260,53 @@ First real start on Docker Desktop 29.8 / WSL2 (Windows 11 Home), Shaper 0.25.1.
 * **Verified:** `quarto render apps/explore/explore.qmd` renders; the server chunk, driven by
   `shiny::testServer`, drills tier > segment > customer, ignores clicks at the bottom level and
   goes back up. Rendered output is gitignored.
+
+## 2026-10-12 — Explore app: plotly bars and a brushable customer scatter
+
+* **Decision (user):** plotly instead of ggplot2 in `apps/explore/`. A clicked bar returns its
+  member as `key` (no more rounding a click's y-coordinate), and box/lasso selection on a scatter
+  of the customers in the drill context returns their ids. The brushed ids are one more filter:
+  `compare_selection()` gives every measure for the group and for the rest of the context, in
+  DuckDB. Brushing is cleared when the context (drill path or snapshot) changes.
+* **Dependency:** `plotly` for `apps/` (already allowed for `dashboards/`); ggplot2 is no longer
+  used there. CLAUDE.md rule 9 updated.
+* **Config:** `explore.id`, and `explore.scatter` with `x_axis`, `y_axis`, `max_points` (the
+  largest by `y_axis` are drawn; measures still use every customer). The keys aren't `x`/`y`:
+  YAML 1.1 reads a bare `y` as `TRUE`.
+* **Ids are matched in their own type.** Plotly returns keys as text; the app maps them back to
+  the id column before filtering, because DuckDB casts a DOUBLE `3` to the text `"3.0"`.
+* **Verified:** 14 explore tests pass (points capped by `y_axis`; selected + rest add up to the
+  context; same numbers in DuckDB). `shiny::testServer` with simulated `plotly_click` and
+  `plotly_selected` events: drill, brush 40 customers, compare, go up (brush cleared), click the
+  same bar again.
+
+## 2026-10-12 — Cleanup phase 0–1: golden outputs and portability (branch `cleanup`)
+
+Plan agreed with the user: dbplyr everywhere (only the simulator stays SQL), numbered visible
+steps, RD_churn's data science merged in, renv, drill paths chosen in the app.
+
+* **Golden outputs (phase 0).** Before rewriting any layer, `tests/make_golden.R` saved silver
+  `customer_day`, gold `features` and `labels` of the two test lakes (3-customer fixture with 7/14-day
+  horizons; 80-customer simulator) to `tests/testthat/fixtures/golden/`. `test-golden.R` rebuilds
+  both and requires identical tibbles (values, types, columns). Regenerating them is allowed only for
+  an intended change, logged here.
+* **renv (new dependency).** `renv.lock` pins every package (150 with dependencies, R 4.6.1);
+  `.Rprofile` activates it; `scripts/00_install.R` restores it. `.renvignore` keeps `archive/` and
+  build output out of the dependency scan, so the lockfile lists only what the project uses.
+  reactablefmtr is recorded from GitHub (kcuilla/reactablefmtr), as installed.
+* **Same line endings everywhere.** `.gitattributes` (`* text=auto eol=lf`, Parquet/RDS binary). No
+  stored file had CRLF, so history is unchanged.
+* **No machine-specific paths.** The DuckDB extension folder is `tools::R_user_dir("duckdb", "cache")`
+  (was `USERPROFILE`, Windows only). Provenance comments name RD_Quarto_Example as a sibling project,
+  not by its C:/ path. The `lake_wipe` refusal test points at a non-existent folder beside the
+  project instead of `C:/Windows`. `test-portability.R` fails on any drive letter or home path in
+  R/, scripts/, sql/, config/, apps/, dashboards/, docs/ or tests/.
+* **`scripts/serve_explore.R`** starts the Shiny app on any OS: Quarto runs the app's R session in the
+  document's folder, so the script serves from there (`quarto::quarto_serve`); port in config
+  `explore.port`.
+* **perspectiveR page removed** (`dashboards/explore.qmd`). It needed a web server, could not be
+  embedded, did not link with crosstalk, and the Shiny app now covers self-service exploration.
+  perspectiveR is no longer a dependency. The dashboard's browse check no longer needs Python's
+  http.server: `dashboard.html` is self-contained.
+* `.gitignore`: duplicate `.Rproj.user` lines and the stale `execute01.txt` entry removed.
+* **Verified:** 109 expectations pass inside the renv library (golden 6/6, portability 1/1).

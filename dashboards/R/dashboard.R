@@ -1,4 +1,4 @@
-# Vendored unchanged from C:/R_PROJECTS/RD_Quarto_Example/R/dashboard.R (commit e05d323, 2026-10-11).
+# Vendored unchanged from the sibling project RD_Quarto_Example, R/dashboard.R (commit e05d323, 2026-10-11).
 # Edit it there and copy it back, so the pattern stays one thing. See dashboards/CLAUDE.md.
 #
 # Reusable building blocks for dashboard.qmd.

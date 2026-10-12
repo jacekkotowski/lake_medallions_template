@@ -1,20 +1,18 @@
 # dashboards/ — the drill-down dashboard on the lake
 
 `dashboard.qmd` turns gold `training_table` into one self-contained HTML file. It uses the
-drill-down pattern of `C:/R_PROJECTS/RD_Quarto_Example`: pages per **Tier**, tabs per engagement
+drill-down pattern of the sibling project RD_Quarto_Example: pages per **Tier**, tabs per engagement
 **Segment**, and every tab, Totals included, holds a crosstalk-linked reactable table + plotly
-chart of weekly revenue. `explore.qmd` is a perspectiveR pivot of one snapshot. It needs a web
-server (see the end of this file).
+chart of weekly revenue. For interactive, server-side exploration see `apps/explore/` (Shiny).
 
 ## Commands
 ```bash
 Rscript scripts/run_rebuild.R          # the lake first (the dashboard reads its views)
 Rscript scripts/render_dashboard.R     # render + check_render.R + size budget; exit 1 on any failure
-quarto preview dashboards/explore.qmd  # the perspective explorer, served on localhost
 ```
 The render exits 0 even when linking is broken, Totals do not add up, or every pair stacks
 full-width. **A change is done only when `render_dashboard.R` prints all PASS.** Brushing itself
-needs a browser. Serve the folder (`python -m http.server 8765 --directory dashboards`) and
+needs a browser. Open `dashboards/dashboard.html` (self-contained, no server needed) and
 brush in a Total tab and a deepest tab, in both directions.
 
 ## What is vendored, what is ours
@@ -24,7 +22,6 @@ brush in a Total tab and a deepest tab, in both directions.
 | `styles.css` | RD_Quarto_Example (unchanged). **Load-bearing:** the Bootstrap 3 → 5 shim for `crosstalk::bscols()` | no |
 | `check_render.R` | RD_Quarto_Example `tools/check_render.R`; only `library()` replaces `pacman` | no |
 | `dashboard.qmd` | the pattern's chunk layout; **config** and **read** chunks are ours | yes, those two chunks |
-| `explore.qmd` | ours | yes |
 
 ## The contracts (from the pattern; any change must keep them)
 1. **`categories` alone builds the tree.** Pages = the first column, nested tabs = the rest. Adding a
@@ -52,13 +49,3 @@ brush in a Total tab and a deepest tab, in both directions.
   silently falls back to the full one (~8 MB file instead of ~7.7 MB).
 - Data-bar labels sit at the inside end of the bar. Very small values (the first weeks) clip their
   label: a property of the pattern, not of the data.
-
-## perspectiveR (explore.qmd): tested 2026-10-11
-FINOS Perspective as an htmlwidget: drag-and-drop pivot, filter and chart. Its loader injects a
-5 MB ES module (`perspective-all.mjs`) at run time, relative to its own script URL. Consequences:
-- `embed-resources: true` cannot inline it. The 1.5 MB file it produced loads no engine.
-- Chrome refuses module scripts from `file://`, so even the non-embedded page fails when
-  double-clicked.
-- **Served over http it works.** Real Chrome rendered the page, grouped by segment and split by
-  tier. Headless Chrome shows a blank viewer, so judge it in a real browser only.
-- No crosstalk: it cannot link to the dashboard's widgets. Keep it a separate page.
