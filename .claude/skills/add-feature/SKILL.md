@@ -6,7 +6,7 @@ description: Add or change a behavioural feature in the gold layer (recency, fre
 # Add a behavioural feature
 
 Features are **rows in `config/features.csv`**, compiled to one SQL aggregate each by
-`R/features_spec.R`. Hand-written per-feature code is never the answer.
+`R/21_features_spec.R`. Hand-written per-feature code is never the answer.
 
 ## 1. Pick the family (how it is computed)
 | question | family | needs |

@@ -1,0 +1,107 @@
+---
+title: "12 · Quality: is today's delivery normal?"
+---
+
+| step | code | run it alone |
+|---|---|---|
+| 12 quality | `R/12_quality.R`, checks in `config: quality.checks` | `Rscript scripts/12_quality.R [from [to]]` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+q <- tbl(demo$con, "quality") |> collect()
+```
+
+The lake has two kinds of data-quality checks, and they do different jobs.
+
+| | contracts (hard) | quality checks (soft) |
+|---|---|---|
+| question | does every row have the right shape? | does this day look like a normal day? |
+| examples | a missing column, a wrong type, an unknown event type, a duplicate key | half the usual volume, a jump in duplicates, more broken amounts |
+| where | `config/contracts/*.yml`, checked before every write | `config: quality.checks`, step 12 after bronze |
+| on failure | the run **stops**; nothing is written | a **warning**; the run goes on, the day is recorded |
+
+A contract protects the code that comes after it. A quality check protects *your conclusions*:
+a file that arrives half-empty passes every contract, and only a comparison with a normal day
+catches it.
+
+## The checks are config
+
+Each check is a dplyr summary over one day's bronze rows, optionally only the rows matching
+`where`, judged by a fixed limit (`max`, `min`) or by a factor against the usual value
+(`max_factor`):
+
+```{r}
+#| echo: false
+imap(cfg$quality$checks, \(def, name) tibble(
+  check = name, `rows (where)` = def$where %||% "all", metric = def$metric,
+  limit = case_when(!is.null(def[["max_factor"]]) ~ str_c("within a factor ", def[["max_factor"]], " of usual"),
+                    !is.null(def[["max"]]) ~ str_c("<= ", def[["max"]]),
+                    .default = str_c(">= ", def[["min"]])))) |>
+  list_rbind() |>
+  knitr::kable()
+```
+
+**Usual** means the median of the *same weekday* over the previous
+`r cfg$quality$baseline_weeks` weeks, because a Monday is compared with Mondays, not with a
+Saturday. The limit is a factor, so halving and doubling weigh the same: with a factor of 2, 50
+and 200 are equally far from a usual 100. A check without enough history yet is `no_baseline`,
+not `ok`.
+
+A new check is one line. For example, a day without any campaign response while a campaign
+runs:
+
+```yaml
+    responses: {where: "event_type == 'campaign_response'", metric: "n()", min: 1}
+```
+
+## What it found
+
+The checks ran on the 500-customer simulated lake. The simulator injects about 1% duplicate
+deliveries and 1% broken purchase amounts, so those are measured on every day:
+
+```{r}
+q |>
+  count(check, status) |>
+  pivot_wider(names_from = status, values_from = n, values_fill = 0) |>
+  knitr::kable()
+```
+
+Warnings are not necessarily errors, and reading them is the point:
+
+* **Volume jumps on campaign launch days.** `events` and `customers` count every bronze row,
+  including the `campaign_contact` events *we* send, so a launch that contacts many customers at
+  once doubles the day. A check that should ignore our own outreach says so with
+  `where: "event_type != 'campaign_contact'"`.
+* **A Monday after two launches can look low**, because the launch spikes sit in its "usual" (the
+  median of four Mondays copes with one spike, not two).
+* **Share checks are noisy on small days.** With 500 customers, an early day has few purchases,
+  and one broken amount can be 5% of them.
+
+Each of these is something a reader of the numbers should know; none would have stopped a contract.
+
+```{r}
+#| fig-height: 3.5
+events <- q |> filter(check == "events")
+ggplot(events, aes(event_date)) +
+  geom_ribbon(aes(ymin = usual / 2, ymax = usual * 2), fill = "grey85") +
+  geom_line(aes(y = value)) +
+  geom_point(data = filter(events, status == "warn"), aes(y = value), colour = "firebrick", size = 2) +
+  labs(x = NULL, y = "events per day",
+       title = "Daily events, and the band 'within a factor 2 of the usual weekday'",
+       subtitle = "Red: a day outside the band (warn) - mostly campaign launches. No band yet: too little history.")
+```
+
+## Using it
+
+```r
+con <- db_connect(cfg); views_register(con, cfg)
+tbl(con, "quality") |> filter(status == "warn") |> arrange(desc(event_date))
+```
+
+Every run prints how many warnings it found and for which checks, and `data/_meta/runs.csv`
+records the step like any other. The step writes `data/lake/meta/quality/`, one folder per day;
+rerunning a day replaces its checks.
+
+Next: [Silver](20_silver.qmd) cleans and aggregates the same bronze rows.

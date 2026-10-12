@@ -3,7 +3,7 @@ name: linked-widget-pair
 description: Change or extend the crosstalk-linked table+plot pair inside each dashboard tab - a different chart type, an extra widget, different table behaviour - without silently breaking the two-way brushing. Use when changing what a tab contains, swapping the scatter for another chart, adding a third widget or a value box, or when linking/highlighting has stopped working.
 ---
 
-> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/render_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
+> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/40_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
 
 # Changing what lives inside a tab
 

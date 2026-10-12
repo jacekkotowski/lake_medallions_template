@@ -14,7 +14,21 @@ period:
                            # simulator, docs and dashboards are reproducible.
 
 pipeline:                  # the steps run_rebuild / run_daily run, in this order. Each name is a
-  steps: [bronze, silver, gold]   # function step_<name>() in a numbered R/ file (R/00_pipeline.R)
+  steps: [bronze, quality, silver, gold]   # function step_<name>() in a numbered R/ file (R/00_pipeline.R)
+
+quality:                   # step 12: soft data-quality checks on each day of bronze (R/12_quality.R).
+                           # They warn and never stop a run; the contracts are the hard gate.
+  baseline_weeks: 4        # "usual" = median of the same weekday over the previous 4 weeks
+  checks:                  # name: metric = a dplyr summary over one day's bronze rows (optionally only
+                           # the rows matching `where`), judged by max / min (fixed limits) or
+                           # max_factor (warn below usual / f or above usual * f)
+    events:              {metric: "n()", max_factor: 2}
+    customers:           {metric: "n_distinct(customer_id)", max_factor: 2}
+    duplicate_share:     {metric: "1 - n_distinct(event_id) / n()", max: 0.02}
+    bad_amount_share:    {where: "event_type %in% c('purchase', 'refund')",
+                          metric: "mean(if_else(is.na(amount) | amount < 0, 1, 0), na.rm = TRUE)", max: 0.03}
+    missing_tier_share:  {metric: "mean(if_else(is.na(tier), 1, 0), na.rm = TRUE)", max: 0.01}
+    missing_channel_share: {metric: "mean(if_else(is.na(channel), 1, 0), na.rm = TRUE)", max: 0.05}
 
 source:
   kind: simulator          # simulator | files — or any <kind> with an R/10_source_<kind>.R

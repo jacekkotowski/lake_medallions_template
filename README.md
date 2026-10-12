@@ -13,7 +13,8 @@ B2B usage. `docs/90_adapt.qmd` shows what to change.
  10 source      11 bronze        20 silver            21 gold                     22 views              40 dashboard
 (simulator|  -> events        -> customer_day      -> features per snapshot S  -> labels,            -> 41 explore app
  files|...)     as delivered     aggregation 1:       aggregation 2: days <= S    training_table
-                                 events -> day        -> customer x S
+                 |               events -> day        -> customer x S
+                 +-> 12 quality: is this day normal? (volume, duplicates, bad amounts; warns)
 ```
 
 Each step has one number, used three times: `R/20_silver.R` (the code), `scripts/20_silver.R`
@@ -28,14 +29,14 @@ are a list in `config/config.yml` (`pipeline.steps`), and a new data source is o
 Rscript scripts/00_install.R         # once per machine: the exact package versions of renv.lock
 Rscript scripts/run_rebuild.R        # a year of simulated data, 2 000 customers: ~10 s
 Rscript scripts/22_views.R           # what the lake holds now
-Rscript scripts/run_tests.R          # about a minute
+Rscript scripts/run_tests.R          # about two minutes
 Rscript scripts/40_dashboard.R       # dashboards/dashboard.html, verified
 Rscript scripts/41_explore.R         # the Shiny drill-down app, opens a browser
 quarto render docs/                  # the teaching site (docs/_site/index.html)
 ```
 
-Or step by step: `11_bronze.R`, `20_silver.R`, `21_gold.R`, `22_views.R` (each takes an optional
-`from [to]` date range).
+Or step by step: `11_bronze.R`, `12_quality.R`, `20_silver.R`, `21_gold.R`, `22_views.R` (each
+takes an optional `from [to]` date range).
 
 ```r
 source("R/setup.R")
@@ -75,7 +76,7 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `R/` | one numbered file per step (`00_` infrastructure … `41_explore.R`), loaded by `source("R/setup.R")` |
 | `sql/` | the SQL templates of the steps, one named CTE per responsibility |
 | `scripts/` | `00_install.R`; one script per step (`11_bronze.R` … `41_explore.R`); `run_rebuild.R`, `run_daily.R`, `run_tests.R` |
-| `tests/testthat/` | 117 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
+| `tests/testthat/` | 130 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
 | `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
 | `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/41_explore.R` |
 | `docs/` | the teaching site, one page per step: Ingestion, Silver, Gold, Presentation, Adapt & grow |

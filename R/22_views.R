@@ -62,20 +62,30 @@ views_sql <- function(cfg, con, path = identity) {
 views_register <- function(con, cfg) {
   views_check_lake(cfg)
   DBI::dbExecute(con, views_sql(cfg, con))
-  invisible(views_register_names())
+  # optional datasets: a view only when their step is in config pipeline.steps and has run
+  optional <- views_optional() |> filter(map_int(pmap(list(layer, dataset, by), \(l, d, b) lake_dates(cfg, l, d, b)), length) > 0)
+  pwalk(optional, \(view, layer, dataset, by) DBI::dbExecute(con, glue_sql(
+    "CREATE OR REPLACE VIEW {`view`} AS SELECT * FROM {lake_scan(cfg, layer, dataset, by, con)}", .con = con)))
+  invisible(c(views_register_names(), optional$view))
+}
+
+#' Lake datasets that get a view only when they exist (their step is optional)
+#' @return tibble(view, layer, dataset, by)
+views_optional <- function() {
+  tribble(~view, ~layer, ~dataset, ~by,
+          "quality", "meta", "quality", "event_date")
 }
 
 #' Rows and columns of every registered view: what the lake holds right now
 #' @param con DBI connection with the views registered
-#' @param views view names (default: all of them)
 #' @return tibble(view, rows, columns)
-views_summary <- function(con, views = views_register_names()) {
-  tibble(view = views) |>
+views_summary <- function(con) {
+  tibble(view = intersect(c(views_register_names(), views_optional()$view), DBI::dbListTables(con))) |>
     mutate(rows = map_dbl(view, \(v) tbl(con, v) |> count() |> pull(n)),
            columns = map_int(view, \(v) length(colnames(tbl(con, v)))))
 }
 
-#' The names views_register() creates
+#' The names of the views of sql/views.sql
 #' @return character vector
 views_register_names <- function() {
   c("events", "customer_day", "features", "calendar", "tiers", "feature_catalog", "runs",

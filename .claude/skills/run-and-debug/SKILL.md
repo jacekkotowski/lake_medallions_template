@@ -11,8 +11,13 @@ description: Run and troubleshoot the lake - full rebuilds, daily runs and catch
 | first time, after a spec/config/SQL change, or anything suspicious | `Rscript scripts/run_rebuild.R` |
 | every morning (catches up missed days by itself) | `Rscript scripts/run_daily.R` |
 | reload specific days | `Rscript scripts/run_daily.R 2025-06-01 [2025-06-07]` |
-| refresh the dashboard | `Rscript scripts/render_dashboard.R` |
+| one step alone (to learn, or repair a range) | `Rscript scripts/20_silver.R [from [to]]` (also `11_bronze`, `21_gold`) |
+| what the lake holds now | `Rscript scripts/22_views.R` |
+| refresh the dashboard | `Rscript scripts/40_dashboard.R` |
 | tests | `Rscript scripts/run_tests.R [file-filter]` |
+
+Which steps run, in which order: `config: pipeline.steps` (each name is `step_<name>()` in a
+numbered `R/` file). A step with nothing to do (gold on a non-snapshot day) is logged `skipped`.
 
 Exit codes: 0 ok, 1 failure (message and cause printed, no backtrace), 2 bad usage.
 
@@ -31,7 +36,7 @@ Exit codes: 0 ok, 1 failure (message and cause printed, no backtrace), 2 bad usa
   `where` or `expression` is reported with the feature's name too.
 - **`pipeline_error`**: wraps the above with `err$step` and the date range. The step is also in
   runs.csv as `failed`.
-- **Dashboard:** `render_dashboard.R` fails on any FAIL of `dashboards/check_render.R` or the size
+- **Dashboard:** `40_dashboard.R` fails on any FAIL of `dashboards/check_render.R` or the size
   budget; see `dashboards/CLAUDE.md`.
 
 ## Usual suspects

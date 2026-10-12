@@ -104,4 +104,5 @@ bronze_ingest(con, cfg, as.Date("2025-01-05"), as.Date("2025-01-05"), force = TR
 # data/lake/bronze/events/event_date=2025-01-05/20251011T..._files_0.parquet   <- second delivery
 ```
 
-Next: [Silver](20_silver.qmd) turns these rows into one row per customer per day.
+Next: [Quality](12_quality.qmd) checks whether each delivered day looks normal; then
+[Silver](20_silver.qmd) turns these rows into one row per customer per day.

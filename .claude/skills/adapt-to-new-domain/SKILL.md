@@ -10,9 +10,10 @@ Work from the outside in. Each layer has one contract file, and everything downs
 ## 1. The source (bronze)
 - **Files:** export events with the columns of `config/contracts/events.yml` (minus `_*` lineage
   and `event_date`). Drop them in `data/landing/` and set `source.kind: files` and `files_glob`.
-- **A database:** add `source_<kind>()` to `R/source.R`. It returns SQL with the same columns,
-  for a date range; dispatch is in `source_fetch()`. The archived ODBC source
-  (`archive/casino_v1/R/01_source_mssql.R`) shows one way.
+- **A database or API:** add one file `R/10_source_<kind>.R` defining
+  `source_from_<kind>(con, cfg, date_from, date_to)`. It returns SQL with the same columns for a
+  date range; `source_fetch()` finds it by name once `source.kind: <kind>` is set. The archived
+  ODBC source (`archive/casino_v1/R/01_source_mssql.R`) shows one way.
 - Changing names or values means editing `events.yml`: types, `allowed` values. `contract_check()`
   then lists every mismatch at once.
 

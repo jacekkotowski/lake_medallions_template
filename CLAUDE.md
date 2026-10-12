@@ -9,7 +9,7 @@ R + DuckDB + Parquet, a plain RStudio project (not a package). `PLAN.md` is the 
 Every processing step has one number, used in `R/NN_<step>.R` (the code), `scripts/NN_<step>.R`
 (run it alone) and `docs/NN_<step>.qmd` (explain it). Tens are stages: **0x** infrastructure
 (`00_db`, `00_lake`, `00_contracts`, `00_run_log`, `00_pipeline`), **1x** ingestion and quality
-(`10_source` + `10_source_<kind>`, `11_bronze`), **2x** lake layers (`20_silver`, `21_gold`,
+(`10_source` + `10_source_<kind>`, `11_bronze`, `12_quality`), **2x** lake layers (`20_silver`, `21_gold`,
 `22_views`), **3x** data science, **4x** presentation (`40_dashboard`, `41_explore`), **90** adapt.
 A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, rows) or NULL
 (skipped); `config: pipeline.steps` lists which run, in order. A new source kind is one file
@@ -22,7 +22,8 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 | which steps run, in which order | `config: pipeline.steps` (`R/00_pipeline.R`) |
 | behavioural features (one row each, in 9 groups) | `config/features.csv` |
 | marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
-| dataset shapes + column meanings | `config/contracts/*.yml` |
+| dataset shapes + column meanings (hard checks: a violation stops the run) | `config/contracts/*.yml` |
+| data-quality checks per day (soft: they warn) | `config: quality.checks` (step 12, view `quality`) |
 | non-trivial SQL | `sql/*.sql`, named CTEs |
 | the semantic layer (views used by everything downstream) | `sql/views.sql` |
 | compiled feature SQL + expanded catalog (generated) | `data/_meta/features_compiled.sql`, `data/_meta/feature_catalog.csv` |
@@ -73,7 +74,7 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 ## Verify
 - `Rscript scripts/00_install.R`: once per machine; renv restores the exact versions of `renv.lock`.
   After adding a package: `renv::snapshot()` and commit `renv.lock`.
-- `Rscript scripts/run_tests.R`: the whole suite, about a minute. `tests/testthat/fixtures/golden/`
+- `Rscript scripts/run_tests.R`: the whole suite, about two minutes. `tests/testthat/fixtures/golden/`
   holds the silver/gold/label outputs a rewrite must reproduce; regenerate with
   `Rscript tests/make_golden.R` only for an intended change, with a `DECISIONS.md` entry.
 - `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
@@ -83,7 +84,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
   runs.
 - `Rscript scripts/40_dashboard.R`: done only when every check prints PASS. Dashboard rules
   and gotchas are in `dashboards/CLAUDE.md`.
-- `quarto render docs/`: the teaching site.
+- `quarto render docs/`: the teaching site. `freeze: auto` re-runs only pages whose own source
+  changed, so a page that reads config or `R/` can be stale after you change those: render it alone
+  (`quarto render docs/90_adapt.qmd`) or delete `docs/_freeze/` first.
 
 ## Skills
 `add-feature`, `adapt-to-new-domain` and `run-and-debug` are for the lake.

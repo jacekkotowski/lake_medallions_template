@@ -344,3 +344,35 @@ and easy to learn.
   source kind works by defining one function.
 * **Verified:** 117 expectations; docs render; `40_dashboard.R` 8/8 PASS; the step scripts run
   alone on the real lake and reject a malformed date with exit status 2.
+
+## 2026-10-12 — Cleanup phase 3: data quality as its own step (12)
+
+* **Two kinds of checks, two jobs.** Contracts stay the hard gate (shape, types, allowed values,
+  keys; a violation stops the run). New step 12 asks "does this day look normal?" and only warns:
+  a half-empty delivery passes every contract.
+* **Checks are config, like the explore measures:** `quality.checks`, each a dplyr summary over one
+  day's bronze rows (`metric`), optionally only rows matching `where`, judged by `max` / `min` or
+  `max_factor`. A new check is one line. Defaults: events and customers within a factor 2 of usual;
+  duplicate share <= 2%; bad purchase/refund amounts <= 3%; missing tier <= 1%; missing channel <= 5%.
+* **"Usual" = median of the same weekday over the previous `baseline_weeks` (4) weeks**, so
+  Mondays are compared with Mondays. Too little history gives `no_baseline`, not `ok`.
+* **A factor, not a percentage.** First tried ±50%: it treats halving (−50%) and doubling (+100%)
+  unequally, and flagged most of the simulator's growth months. `max_factor: 2` warns below half or
+  above double the usual value. On the default year it flags 37 of 2,190 day-checks (±50% flagged
+  104): the volume warnings fall on the campaign launch days, when `campaign_contact` events go out
+  to many customers at once, and on a few Mondays after two launches whose spikes sit in the
+  baseline; the share checks warn on small-sample days (one broken amount among few purchases).
+  The docs page explains both.
+* **Output:** `data/lake/meta/quality/event_date=…/`, contract `config/contracts/quality.yml`, view
+  `quality` (registered only when the dataset exists, so a pipeline without the step still works).
+  `pipeline.steps` is now `[bronze, quality, silver, gold]`.
+* **Trap found and commented:** `def$max` partial-matched `max_change` on a list without `max`;
+  config lists are read with `[["max"]]`.
+* **Speed:** checks over the same rows share one `summarise()`, so the default six checks are two
+  queries; about 0.7 s per day in a daily run, 3 s for a year. The test suite went from ~75 s to
+  ~110 s, because every test rebuild now runs the step (CLAUDE.md says two minutes).
+* **Docs:** `docs/12_quality.qmd` (contracts vs quality checks, the checks table from config, warnings
+  per check and a chart of daily events against the "factor 2 of usual" band). Learned: `freeze:
+  auto` keeps pages whose source did not change, so a page that reads config can go stale; noted in
+  CLAUDE.md.
+* **Verified:** 130 expectations; docs render.

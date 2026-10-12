@@ -3,7 +3,7 @@ name: productionize-dashboard
 description: Turn the RD_Quarto_example drill-down dashboard pattern into a real report against real data - agreeing the hierarchy and measures with the requester, replacing the xlsx glob with a proper ingestion step, and deciding what belongs in the plot versus the table. Use when someone wants to point this pattern at their own data, "make this real", productionise it, or asks what should go in the charts and tables.
 ---
 
-> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/render_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
+> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/40_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
 
 # Productionising the drill-down dashboard
 

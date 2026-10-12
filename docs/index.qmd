@@ -46,6 +46,7 @@ flowchart LR
 | step | layer | one row per | job | page |
 |---|---|---|---|---|
 | 10–11 | bronze `events` | delivered event | keep the source exactly as it arrived (append-only) | [Ingestion](10_ingest.qmd) |
+| 12 | `quality` | bronze day × check | **is this day normal?** volume, duplicates, bad amounts (warns, never stops) | [Quality](12_quality.qmd) |
 | 20 | silver `customer_day` | customer × day | clean, deduplicate, **aggregate events into a day** | [Silver](20_silver.qmd) |
 | 21 | gold `features` | customer × snapshot date | **aggregate days into behaviour as of the date** | [Gold](21_gold.qmd) |
 | 22 | views `labels`, `training_table` | customer × snapshot date | what happened afterwards, honestly censored | [Gold](21_gold.qmd#labels) |
@@ -60,8 +61,8 @@ The step number is the same in `R/`, `scripts/` and these pages: `R/20_silver.R`
 Rscript scripts/00_install.R      # once per machine: the exact package versions (renv)
 Rscript scripts/run_rebuild.R     # the whole lake from config period.start (simulator: ~10 s)
 Rscript scripts/run_daily.R       # load the days not loaded yet (every morning)
-Rscript scripts/20_silver.R       # one step alone (11_bronze, 20_silver, 21_gold, 22_views)
-Rscript scripts/run_tests.R       # the test suite (about a minute)
+Rscript scripts/20_silver.R       # one step alone (11_bronze, 12_quality, 20_silver, 21_gold, 22_views)
+Rscript scripts/run_tests.R       # the test suite (about two minutes)
 quarto render docs/               # this site
 ```
 
@@ -108,7 +109,9 @@ tbl(demo$con, "training_table") |>
 * **Partition**: one folder per date (`event_date=2025-01-15/`). Rewriting a day replaces exactly
   its folder.
 * **Contract**: a YAML file listing a dataset's columns, types and allowed values. Every write is
-  checked against it, and all violations are reported at once.
+  checked against it, and all violations are reported at once. A violation stops the run.
+* **Quality check**: a soft check that a day looks normal (volume, duplicates, bad amounts),
+  compared with a limit or the usual same weekday. It warns and never stops the run.
 * **Snapshot date (S)**: the "as of" date of a gold row. Features use days ≤ S only.
 * **Population**: who gets a row on S. Here: customers active at least once by S, and within
   `max_days_inactive` days of S.

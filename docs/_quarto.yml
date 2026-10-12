@@ -8,9 +8,10 @@ website:
     style: docked
     contents:                  # page numbers = step numbers in R/ and scripts/
       - index.qmd
-      - section: "1x · Ingestion"
+      - section: "1x · Ingestion and quality"
         contents:
           - 10_ingest.qmd
+          - 12_quality.qmd
       - section: "2x · Lake layers"
         contents:
           - 20_silver.qmd

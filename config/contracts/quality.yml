@@ -1,0 +1,15 @@
+# Data quality: step 12 — one row per day per check of config quality.checks, judged against a
+# fixed limit or the usual value. Soft checks: a "warn" never stops a run.
+dataset: quality
+layer: meta
+grain: one row per bronze day per check
+key: [event_date, check]
+columns:
+  event_date: {type: DATE,    nullable: false, description: "The bronze day checked (partition: one folder per day)"}
+  check:      {type: VARCHAR, nullable: false, description: "Name of the check in config quality.checks"}
+  value:      {type: DOUBLE,  description: "The metric on that day; NULL when no row matched the check's `where`"}
+  usual:      {type: DOUBLE,  description: "Median of the same weekday over the previous quality.baseline_weeks weeks (max_factor checks)"}
+  change:     {type: DOUBLE,  description: "value / usual - 1 (max_factor checks)"}
+  rule:       {type: VARCHAR, nullable: false, description: "The limit, in words, e.g. '<= 0.02' or 'within a factor 2 of usual'"}
+  status:     {type: VARCHAR, nullable: false, allowed: [ok, warn, no_baseline],
+               description: "warn: outside the rule; no_baseline: too little history to judge a change"}

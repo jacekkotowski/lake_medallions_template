@@ -4,7 +4,7 @@ description: Builds and adapts multi-level Quarto drill-down dashboards with cro
 tools: Read, Write, Edit, Bash, Glob, Grep, Skill
 ---
 
-> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/render_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
+> **In this repository** (copied unchanged from RD_Quarto_Example, commit e05d323), read the paths as follows. `R/dashboard.R` is `dashboards/R/dashboard.R` (vendored: change the pattern in RD_Quarto_Example, then copy it back). `dashboard.qmd` is `dashboards/dashboard.qmd`; its config and read chunks are the parts you edit. `CLAUDE.md` is `dashboards/CLAUDE.md`. `tools/build.sh` and `tools/check_render.R` are `Rscript scripts/40_dashboard.R`. The data is not `input/*.xlsx`: it comes from the lake views, aggregated in DuckDB in the read chunk.
 
 You build R/Quarto dashboards that follow the pattern in this repository: a
 generated multi-level tab hierarchy driven by categorical columns, where every tab -
