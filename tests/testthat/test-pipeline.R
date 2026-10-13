@@ -43,8 +43,9 @@ test_that("every step is logged to runs.csv, and a failure names its step and is
   run_rebuild(cfg, spec)
   runs <- read_csv(file.path(cfg$paths$meta, "runs.csv"), show_col_types = FALSE)
   expect_equal(runs$step, c("wipe", unlist(cfg$pipeline$steps)))
-  expect_true(all(runs$status[runs$step != "segments"] == "ok"))
-  expect_equal(runs$status[runs$step == "segments"], "skipped")        # no model trained in this lake
+  model_steps <- c("segments", "scores")
+  expect_true(all(runs$status[!runs$step %in% model_steps] == "ok"))
+  expect_equal(runs$status[runs$step %in% model_steps], c("skipped", "skipped"))   # no model trained in this lake
   expect_equal(runs$rows[runs$step == "silver"], 12)
 
   broken <- spec |> mutate(code = if_else(name == "tenure_days", "no_such_column", code))
@@ -71,7 +72,7 @@ test_that("a day that is not a snapshot date logs gold as skipped", {
   run_rebuild(cfg, spec, date_to = as.Date("2025-01-19"))
   steps <- run_daily(cfg, spec, days = as.Date("2025-01-20"))   # a Monday with events
   expect_equal(steps$step, unlist(cfg$pipeline$steps))
-  expect_equal(steps$status, if_else(steps$step %in% c("gold", "segments"), "skipped", "ok"))
+  expect_equal(steps$status, if_else(steps$step %in% c("gold", "segments", "scores"), "skipped", "ok"))
 })
 
 test_that("a new kind of source is one function source_from_<kind>(), found by name", {

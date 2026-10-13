@@ -23,6 +23,9 @@ models_attach <- function() {
     library(scales, pos = at()); library(rsample, pos = at()); library(recipes, pos = at())
     library(parsnip, pos = at()); library(workflows, pos = at()); library(tune, pos = at())
     library(dials, pos = at()); library(yardstick, pos = at()); library(tidyclust, pos = at())
+    # parsnip attaches an engine when it first predicts; attached here first, behind the core,
+    # glmnet's Matrix cannot mask tidyr::expand(), pack() and unpack()
+    library(Matrix, pos = at()); library(glmnet, pos = at()); library(ranger, pos = at())
   })
 }
 

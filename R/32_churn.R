@@ -58,6 +58,7 @@ churn_recipe <- function(train, cfg) {
   recipe(template) |>
     update_role(all_of(churn_predictors(cfg)), new_role = "predictor") |>
     update_role(target, new_role = "outcome") |>
+    update_role_requirements("NA", bake = FALSE) |>     # new rows to score carry only the features
     step_indicate_na(all_numeric_predictors()) |>      # "never happened" (NA) gets its own 0/1 column
     step_impute_median(all_numeric_predictors()) |>    # ... and the value itself a neutral filler
     # long tails: log(1 + x). The names go in as symbols: tune re-reads step arguments outside a

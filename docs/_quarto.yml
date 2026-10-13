@@ -20,6 +20,7 @@ website:
         contents:
           - 31_segments.qmd
           - 32_churn.qmd
+          - 34_scores.qmd
       - section: "4x · Presentation"
         contents:
           - 40_presentation.qmd

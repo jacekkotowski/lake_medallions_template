@@ -1,0 +1,131 @@
+---
+title: "34 · Scores: every snapshot scored, explained and monitored"
+---
+
+| step | code | run it |
+|---|---|---|
+| 34 scores | `R/34_scores.R`, contract `config/contracts/scores.yml`, settings in `models.scores` of `config/domain.yml` | `Rscript scripts/34_scores.R` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+models_attach()
+model <- churn_train(demo$con, demo$cfg)
+run_steps(demo$cfg, spec, "scores")
+views_register(demo$con, demo$cfg)
+monitor <- scores_monitor(demo$con, demo$cfg, model)
+d <- demo$cfg$models$scores$drift
+latest <- tbl(demo$con, "scores") |> filter(snapshot_date == max(snapshot_date)) |> collect()
+```
+
+Step 32 trains the churn model once. Step 34 **applies** it: the pipeline step `scores` gives
+every customer on every snapshot date a calibrated probability, the expected gain of a contact
+and the reasons behind the score, and writes them to `gold/scores` (checked by its contract).
+Like the segments step, it is skipped until a model exists, and from then on each daily run
+scores the new snapshot. Retraining (`scripts/32_churn.R`) replaces the model; rerun
+`scripts/34_scores.R` to rescore the history with it.
+
+```{r}
+tbl(demo$con, "scores") |> filter(snapshot_date == max(snapshot_date)) |> arrange(desc(p_churn)) |> show(8)
+```
+
+## 1. Reasons: the score split into features, exactly
+
+A logistic regression adds up: the log-odds of churn are the intercept plus one term per model
+column, coefficient × baked value. The baked values are z-scores, so each term is how far this
+customer pushes the risk **away from an average training row**. `scores_explain()` rebuilds every
+probability from these terms and stops unless it equals `predict()`. That check also proves the
+sign: glmnet models the second level ("retained"), so its coefficients are negated.
+
+A feature can become several model columns (a missing-value flag `na_ind_…`, the dummies of a
+category); `scores_reasons()` adds them back up per feature and keeps the
+`r demo$cfg$models$scores$reasons` largest positive ones as `reason_1`, `reason_2`, `reason_3`.
+
+```{r}
+#| fig-height: 4
+riskiest <- slice_max(latest, p_churn, n = 1, with_ties = FALSE)
+rows <- model_features(demo$con, demo$cfg, riskiest$snapshot_date, spec$name) |>
+  filter(.data[[demo$cfg$entity]] == riskiest[[demo$cfg$entity]])
+x <- scores_explain(model$fit, rows)
+tibble(term = colnames(x$contrib), contribution = x$contrib[1, ]) |>
+  mutate(feature = scores_term_feature(term, model$predictors)) |>
+  summarise(contribution = sum(contribution), .by = feature) |>
+  slice_max(abs(contribution), n = 10) |>
+  ggplot(aes(contribution, reorder(feature, contribution), fill = contribution > 0)) +
+  geom_col(show.legend = FALSE) +
+  scale_fill_manual(values = c(`TRUE` = "#eb6834", `FALSE` = "#2a78d6")) +
+  labs(x = "contribution to the log-odds of churn", y = NULL,
+       title = glue("The riskiest customer on {riskiest$snapshot_date}: p = {round(riskiest$p_churn, 2)}"),
+       subtitle = "Right: raises the risk against an average training row; left: lowers it")
+```
+
+Across everyone the model would contact, the reasons show what the campaign is up against:
+
+```{r}
+latest |>
+  filter(p_churn >= 0.5) |>
+  count(reason_1, sort = TRUE, name = "customers") |>
+  knitr::kable()
+```
+
+`contact` marks the rows whose probability reaches the most profitable threshold on the holdout
+(step 32). `expected_gain` = p × uplift × value − cost is the same economics for one customer, so
+a contact list is simply `filter(contact) |> arrange(desc(expected_gain))`.
+
+## 2. Monitoring: can we still trust it?
+
+`scores_monitor()` compares every scored snapshot with the model's training window:
+
+- **score drift**: the population stability index (PSI) of the scores, binned on the training
+  deciles. Below `r d$watch` is stable; above `r d$act`, retrain. The status follows this one.
+- **feature drift**: the feature whose distribution moved most. A missing value is a bin of its
+  own. Features the calendar moves for everyone on the same day (`models.scores.drift.skip`) are
+  left out: any single date differs from the pooled window, and that isn't drift.
+- **calibration**: once the label is observed, the predicted mean against the actual rate, and
+  the AUC.
+
+```{r}
+#| fig-height: 3.5
+ggplot(monitor, aes(snapshot_date, score_psi)) +
+  annotate("rect", xmin = model$windows$start[1], xmax = model$windows$end[1], ymin = -Inf, ymax = Inf,
+           fill = "grey90") +
+  geom_hline(yintercept = c(d$watch, d$act), linetype = 2, colour = c("#e3a008", "#d03b3b")) +
+  geom_line() + geom_point(aes(colour = status)) +
+  scale_colour_manual(values = c(stable = "#1baf7a", watch = "#e3a008", act = "#d03b3b")) +
+  labs(x = NULL, y = "score PSI", title = "Score drift against the training window (shaded)")
+```
+
+```{r}
+#| fig-height: 3.5
+monitor |>
+  select(snapshot_date, predicted = mean_p, actual = rate) |>
+  pivot_longer(-snapshot_date) |>
+  filter(!is.na(value)) |>
+  ggplot(aes(snapshot_date, value, colour = name)) +
+  geom_line() +
+  scale_y_continuous(labels = scales::percent) +
+  scale_colour_manual(values = c(predicted = "#2a78d6", actual = "#eb6834")) +
+  labs(x = NULL, y = "churn rate", colour = NULL,
+       title = "Calibration over time: predicted mean against what happened",
+       subtitle = "Actual stops one label horizon before the last snapshot")
+```
+
+Read the two charts together:
+
+| what you see | what it means | do |
+|---|---|---|
+| score PSI low, lines together | the model works as trained | nothing |
+| score PSI up, lines together | a different mix of customers, still ranked and calibrated well | watch |
+| lines part, AUC holds | the level moved: ranking is fine, probabilities are off | recalibrate (retrain) |
+| AUC falls | behaviour changed (concept drift) | retrain, check the features |
+
+`scripts/34_scores.R` writes this table to `data/_meta/monitoring.csv` on every run:
+
+```{r}
+monitor |> select(-n) |> tail(6) |> knitr::kable(digits = 3)
+```
+
+On the demo lake the start of the year is the noisiest. Few customers have joined yet, so their
+scores look nothing like the training window. Towards the end of the year the closed cohort ages
+and `tenure_days` drifts: a reminder that a simulator without new arrivals is not a live business.

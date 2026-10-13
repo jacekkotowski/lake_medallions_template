@@ -526,3 +526,34 @@ and easy to learn.
      attached behind the core (`library(..., pos = <end>)`); a test checks the core names win.
 * **Tests:** a model lake (`model_cfg()`: 8 months, 200 customers, tiny tuning grid) trained once per
   test file. 182 expectations pass.
+
+## 2026-10-13 — Cleanup phase 6c: scores, reasons and monitoring (step 34)
+* **Pipeline step `scores`** (after `segments` in `pipeline.steps`): applies `data/models/churn.rds` to
+  every snapshot of the range and writes `gold/scores` (contract `scores.yml`): `p_churn`
+  (Platt-calibrated), `expected_gain` (p × uplift × value − cost, the step-32 economics per row),
+  `contact` (p reaches the holdout's most profitable threshold; never when none is profitable) and
+  `reason_1..3`. Skipped until a churn model exists, like `segments`; view `scores` when present.
+  `scripts/34_scores.R` scores the whole history after a retrain and writes the monitoring.
+* **Reasons are exact, not approximations (RD_churn 05's `explain_linear`):** contribution =
+  coefficient × baked value (z-score, so relative to an average training row); terms are summed back
+  to their feature (`na_ind_<f>`, dummies `<f>_<level>`); the top positive ones are the reasons.
+  Every rebuilt probability must equal `predict()` or the step stops; this also proves the sign flip
+  (glmnet models "retained"). No SHAP/DALEX dependency needed for a linear model.
+* **Monitoring (RD_churn 04), `scores_monitor()` → `data/_meta/monitoring.csv`:** per snapshot the
+  score PSI against the training window's scores, the most drifted feature, and once labels are
+  observed the actual rate and AUC. The status (stable / watch / act at 0.10 / 0.25) follows the
+  **score** PSI only: a feature can drift for good reasons without moving the risk (the demo's
+  closed cohort ages, so `tenure_days` always does). Features the calendar moves for everyone on the
+  same date (`models.scores.drift.skip`: group `moments`, `days_since_last_contact` — campaigns
+  contact everyone on one day) are left out: any one date differs from the pooled window.
+* **PSI change:** a missing value is now a bin of its own (was dropped; an all-missing snapshot gave
+  NaN). A "never happened" share can drift too.
+* **Two fixes found by scoring new rows:** (1) the churn recipe required every training-frame column
+  at `bake()` (y, value, set): `update_role_requirements("NA", bake = FALSE)`; the model was
+  retrained (identical metrics). (2) parsnip attached glmnet on first prediction, and its Matrix
+  masked `tidyr::expand()`, `pack()`, `unpack()`: `models_attach()` now attaches Matrix, glmnet and
+  ranger behind the core too; the masking test covers tidyr.
+* **Real lake:** 68 061 rows scored; scores stable mid-year, "act" in January–February (few
+  customers yet) and "watch" from autumn as tenure drifts; observed AUC per snapshot 0.93–0.97.
+* **Docs:** `docs/34_scores.qmd` (a customer's reasons, reason counts, drift and calibration charts,
+  what to do when). Tests in `test-churn.R` (shares its trained lake). 194 expectations pass.

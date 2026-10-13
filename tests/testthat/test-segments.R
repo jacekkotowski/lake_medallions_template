@@ -40,7 +40,8 @@ test_that("training twice gives the same segments (seeded)", {
 
 test_that("attaching the modelling packages never masks a function the lake uses", {
   models_attach()
-  core <- c(fixed = "stringr", discard = "purrr", col_factor = "readr", all_of = "tidyselect")
+  core <- c(fixed = "stringr", discard = "purrr", col_factor = "readr", all_of = "tidyselect",
+            expand = "tidyr", pack = "tidyr")
   first <- imap_chr(core, \(pkg, fn) environmentName(environment(get(fn, envir = globalenv()))))
   expect_equal(unname(first), unname(core))
 })

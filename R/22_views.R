@@ -36,7 +36,8 @@ views_lake <- function() {
           "customer_day", "silver", "customer_day", "activity_date", TRUE,
           "features", "gold", "features", "snapshot_date", TRUE,
           "quality", "meta", "quality", "event_date", FALSE,
-          "segments", "gold", "segments", "snapshot_date", FALSE)
+          "segments", "gold", "segments", "snapshot_date", FALSE,
+          "scores", "gold", "scores", "snapshot_date", FALSE)
 }
 
 #' Register every view on a connection

@@ -1,0 +1,15 @@
+# Scores: step 34 — each entity on each snapshot date, scored by the trained churn model
+# (data/models/churn.rds): a calibrated probability, the contact decision and its top reasons.
+dataset: scores
+layer: gold
+grain: one row per entity per snapshot date
+key: [customer_id, snapshot_date]
+columns:
+  snapshot_date: {type: DATE,    nullable: false, description: "The snapshot (partition: one folder per date)"}
+  customer_id:   {type: BIGINT,  nullable: false, description: "The entity (config/domain.yml entity)"}
+  p_churn:       {type: DOUBLE,  nullable: false, min: 0, max: 1, description: "Calibrated probability of the churn label (models.churn.label)"}
+  expected_gain: {type: DOUBLE,  nullable: false, description: "Expected profit of contacting today: p_churn x uplift x value - cost (models.churn.economics)"}
+  contact:       {type: BOOLEAN, nullable: false, description: "p_churn reaches the most profitable threshold of the holdout (never, when none is profitable)"}
+  reason_1:      {type: VARCHAR, nullable: true,  description: "The feature that raises this risk most (vs an average training row); NULL when none raises it"}
+  reason_2:      {type: VARCHAR, nullable: true,  description: "The second"}
+  reason_3:      {type: VARCHAR, nullable: true,  description: "The third"}

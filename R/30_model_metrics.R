@@ -102,6 +102,10 @@ psi_table <- function(reference, current, bins = 10) {
     ref_bin <- factor(reference)
     cur_bin <- factor(current, levels = levels(ref_bin))
   }
+  # a missing value is a bin of its own ("never happened" can drift too); without it a snapshot
+  # where a feature is all NA would give 0/0
+  ref_bin <- addNA(ref_bin, ifany = FALSE)
+  cur_bin <- addNA(cur_bin, ifany = FALSE)
   share <- \(x) as.numeric(prop.table(table(x)))
   tibble(bin = levels(ref_bin), ref = pmax(share(ref_bin), 1e-4), cur = pmax(share(cur_bin), 1e-4)) |>
     mutate(psi = (cur - ref) * log(cur / ref))
