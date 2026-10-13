@@ -22,6 +22,7 @@ website:
           - 32_churn.qmd
           - 33_revenue.qmd
           - 34_scores.qmd
+          - 35_campaign.qmd
       - section: "4x · Presentation"
         contents:
           - 40_presentation.qmd

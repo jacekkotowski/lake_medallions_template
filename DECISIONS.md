@@ -580,3 +580,26 @@ and easy to learn.
   expression (switching them to the forecast is a later choice).
 * **Config:** `models.revenue` in `domain.yml`; its `log` list reuses churn's through a YAML anchor
   (`&long_tails`).
+
+## 2026-10-14 — Cleanup phase 6e: the campaign event study (step 35)
+* **Ported from RD_churn 07** onto the lake's own data: the campaign's dates from
+  `config/calendar.csv`, contacts and responses from bronze events (`campaign_id`), KPIs from silver
+  `customer_day`. PRE (two halves) | ACTION | POST; the study population is every entity active in
+  PRE (the same rule for all groups, against survivorship bias); KPIs per day with a scaffold
+  (zeros for inactive entities); difference-in-differences with a bootstrap over entities.
+* **Two comparisons instead of RD_churn's one:** *contacted vs not contacted* (intent to treat: the
+  effect of sending; fair because the simulator draws contacts at random, `contact_share`) and
+  *responded vs not contacted* (participants; self-selected). A **placebo** (PRE late − PRE early)
+  checks the parallel-trends assumption for each.
+* **Not ported:** RD_churn's k-means of reaction types; the effect by step-31 behaviour segment
+  (on the last snapshot before the campaign) answers "for whom" with segments the lake already has.
+  Segments with fewer than `min_entities` per arm are dropped; an empty arm gives NA, not an error.
+* **An analysis, not a pipeline step:** nothing is written to the lake; `scripts/35_campaign.R`
+  writes `data/_meta/campaign_effects.csv`. Everything (campaign, events, KPIs as dplyr
+  expressions, windows, bootstrap) is in `models.campaign` of `domain.yml`. Seeded.
+* **Real lake (Black week, c06):** responders +0.17 active days per day during ACTION (+66%), POST
+  and placebo ≈ 0 — the simulator's boost, recovered; sending the campaign +0.027 (+12%). Revenue
+  intervals are wide.
+* **Test lake:** 200 customers detect no effect reliably at the default boost, so `test-campaign.R`
+  raises `response_boost` to 3 and `p_response` to 0.5 for its lake; it checks groups against the
+  events, the scaffold by hand, the effect, the placebo, and reproducibility.

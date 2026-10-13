@@ -1,0 +1,139 @@
+---
+title: "35 · Campaign: did it change behaviour, and for whom?"
+---
+
+| step | code | run it |
+|---|---|---|
+| 35 campaign | `R/35_campaign.R`, settings in `models.campaign` of `config/domain.yml`, campaigns in `config/calendar.csv` | `Rscript scripts/35_campaign.R [moment_id]` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+models_attach()
+segments_train(demo$con, demo$cfg)          # for the effect by segment
+run_steps(demo$cfg, spec, "segments")
+study <- campaign_study(demo$con, demo$cfg)
+c <- demo$cfg$models$campaign
+k <- study$campaign
+pal_group <- c(responded = "#eb6834", `contacted, no response` = "#2a78d6", `not contacted` = "#9a9a9a")
+```
+
+The calendar says when each campaign ran. The events say whom it reached (`campaign_contact`)
+and who took part (`campaign_response`). This step asks what changed. It is an event study, not a
+model: no training and nothing written to the lake, only a comparison of groups before, during
+and after. The method comes from RD_churn 07.
+
+This page studies **`r k$name`** (`r k$moment_id`, `r k$start_date` to `r k$end_date`):
+`models.campaign.campaign: latest` picks the last campaign whose `r c$post_days`-day POST period
+is loaded.
+
+## 1. Periods and groups
+
+```{r}
+study$periods |>
+  summarise(from = min(date), to = max(date), days = n(), .by = period) |>
+  knitr::kable()
+```
+
+Everyone in the study was **active in PRE**. The same rule applies to every group: participants
+come from active customers, so without it the comparison group would include customers who had
+already left. Their decline would then look like a campaign effect.
+
+```{r}
+knitr::kable(study$sizes)
+```
+
+## 2. What happened over time
+
+```{r}
+#| fig-height: 4
+study$timeline |>
+  filter(kpi == "active_days") |>
+  mutate(value = as.numeric(stats::filter(value, rep(1 / 7, 7), sides = 2)), .by = group) |>   # centred 7-day mean
+  ggplot(aes(date, value, colour = group)) +
+  annotate("rect", xmin = k$start_date, xmax = k$end_date, ymin = -Inf, ymax = Inf, fill = "#fde7d9") +
+  geom_line(linewidth = 0.8) +
+  scale_colour_manual(values = pal_group) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "share active (7-day mean)", colour = NULL,
+       title = "Share of each group active per day; the campaign shaded")
+```
+
+Responders choose to respond, so **they are not a random group**: in a real business they are
+usually the engaged customers, already more active before the campaign. Comparing levels would
+then credit the campaign for who they are. The method compares *changes* from each group's own
+PRE level instead. (The simulator draws responses at random within each profile, so here the
+PRE lines start close together.)
+
+## 3. The effect: difference-in-differences
+
+For each entity and KPI: the KPI per day in each period. Then
+
+$$\text{effect} = (\overline{\text{ACTION}} - \overline{\text{PRE}})_{\text{treated}} - (\overline{\text{ACTION}} - \overline{\text{PRE}})_{\text{control}}$$
+
+and the same for POST (did it last?). The interval comes from a bootstrap: entities resampled
+within each group, `r c$bootstrap_reps` times. Two comparisons answer two questions:
+
+| comparison | question | fair when |
+|---|---|---|
+| **contacted vs not contacted** | what does *sending* the campaign do? (intent to treat) | contacts are drawn at random, as in the simulator (`contact_share`) |
+| **responded vs not contacted** | what happens to *participants*? | groups would have moved in parallel anyway: check the **placebo** |
+
+The **placebo** applies the same formula to two halves of PRE, where nothing happened. An
+interval far from 0 there means the groups were already drifting apart, and the participant
+effect is not to be trusted.
+
+```{r}
+#| fig-height: 4.5
+study$effects |>
+  ggplot(aes(effect, window, colour = window == "placebo")) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_pointrange(aes(xmin = lower, xmax = upper)) +
+  facet_grid(comparison ~ kpi, scales = "free_x", labeller = label_wrap_gen(18)) +
+  scale_colour_manual(values = c(`TRUE` = "#9a9a9a", `FALSE` = "#2a78d6"), guide = "none") +
+  labs(x = "change per day, treated minus control (95% bootstrap interval)", y = NULL)
+```
+
+```{r}
+study$effects |>
+  filter(window != "placebo") |>
+  select(comparison, kpi, window, effect, lower, upper, relative) |>
+  mutate(relative = scales::percent(relative, 1)) |>
+  knitr::kable(digits = 3)
+```
+
+```{r}
+#| include: false
+e <- \(cmp, w) filter(study$effects, comparison == cmp, kpi == "active_days", window == w)
+part <- e("responded vs not contacted", "action"); sent <- e("contacted vs not contacted", "action")
+```
+
+`relative` is the effect against the treated group's PRE level. The simulator knows the truth:
+responders are `r demo$cfg$simulator$response_boost`× as likely to be active from their response
+day until the campaign ends, and unchanged afterwards. The study finds active days per day up
+`r round(part$effect, 3)` for participants during ACTION (`r scales::percent(part$relative, 1)`),
+and a smaller "sending" effect of `r round(sent$effect, 3)` (`r scales::percent(sent$relative, 1)`):
+most contacts do not respond. The placebo intervals hold 0. On this 500-customer lake, POST
+intervals can still miss 0 by chance (look at which line moves: here the not-contacted group
+dips after the campaign). With bootstrap intervals at 95%, about one in twenty does so by luck.
+Revenue per day is noisy (few, large purchases), so its intervals are wide.
+
+## 4. For whom?
+
+The "sending" effect during ACTION per behaviour segment (step 31), taken from the last snapshot
+before the campaign. Segments with fewer than `r c$min_entities` entities in an arm are left out:
+
+```{r}
+if (is.null(study$by_segment)) cat("No segments: train them with scripts/31_segments.R.") else
+  study$by_segment |> filter(kpi == "active_days") |> knitr::kable(digits = 3)
+```
+
+## Adapt
+
+- Another campaign: `Rscript scripts/35_campaign.R c03`, or `models.campaign.campaign`.
+- Other KPIs: any dplyr expression on silver `customer_day` in `models.campaign.kpis`.
+- Other contact or response events: `models.campaign.contacted` / `.responded` (conditions on a
+  bronze event) and `.campaign_column`.
+- Real contacts are rarely random (we target likely responders). Then read only the participant
+  comparison, and only when its placebo is near 0.

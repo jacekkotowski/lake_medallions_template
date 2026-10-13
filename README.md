@@ -46,6 +46,7 @@ Rscript scripts/31_segments.R        # k-means behaviour segments, assigned to e
 Rscript scripts/32_churn.R           # calibrated churn model (glmnet, random forest to compare)
 Rscript scripts/33_revenue.R         # next-30-day revenue (glmnet vs forest vs "same as last month")
 Rscript scripts/34_scores.R          # score every snapshot (p_churn, contact, reasons) + monitoring
+Rscript scripts/35_campaign.R [c06]  # event study: did a campaign change behaviour, for whom?
 ```
 
 Once a model is trained, its pipeline step (`segments`, `revenue`, `scores`) runs in every daily run too.

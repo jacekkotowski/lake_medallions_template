@@ -86,6 +86,20 @@ models:                    # steps 3x: data science on training_table (R/3x_*.R)
     log: *long_tails       # the same long-tailed features as models.churn.log
     tuning: {folds: 5, penalty_log10: [-4, -1], n_penalty: 15, mixture: [0.5, 1]}
     forest: {trees: 300, min_n: 20}    # ranger random forest, the comparison model (not saved)
+  campaign:                # step 35: did a campaign change behaviour? (event study, no model)
+    campaign: latest       # a moment_id of config/calendar.csv, or latest = the last campaign
+                           # whose POST period is loaded
+    campaign_column: campaign_id                  # the bronze column naming the campaign
+    contacted: "event_type == 'campaign_contact'" # dplyr conditions on one bronze event
+    responded: "event_type == 'campaign_response'"
+    pre_days: 28           # PRE, split in two halves for the placebo check
+    post_days: 28          # POST: did the change last?
+    kpis:                  # name: a dplyr expression on silver customer_day, summed per day
+      active_days: is_active
+      purchases: n_purchases
+      revenue: revenue
+    bootstrap_reps: 200    # entities resampled for the intervals
+    min_entities: 30       # per arm, for an effect by segment to be shown
   scores:                  # step 34: the churn model applied to every snapshot, and monitored
     reasons: 3             # top features raising each score (columns reason_1.. in contracts/scores.yml)
     drift:                 # population stability index vs the training window, per snapshot
