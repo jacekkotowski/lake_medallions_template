@@ -55,6 +55,29 @@ models:                    # steps 3x: data science on training_table (R/3x_*.R)
                revenue_90d, purchases_90d, tenure_days, responses_lifetime, tier_rank]
     log: [active_days_30d, active_days_90d, events_90d, revenue_90d, purchases_90d,
           tenure_days, responses_lifetime, days_since_last_active]   # log(1 + x): long tails
+  churn:                   # step 32: who leaves? (supervised, classification)
+    label: churned_30d     # a label view column (1 = no active day in the 30 days after S)
+    horizon_days: 30       # the label's window: the gaps between the split windows
+    exclude: []            # gold features the model may not use (all others are predictors)
+    log: [revenue_7d, revenue_30d, revenue_90d, revenue_lifetime, max_daily_revenue_90d,
+          avg_basket_90d, refunds_90d, events_30d, events_90d, purchases_90d, contacts_lifetime,
+          responses_lifetime, tenure_days, active_days_lifetime, days_since_last_active]
+    case_weights:          # missing a high-tier churner costs more: weight rows by tier rank
+      column: tier_rank
+      weights: [1, 1.25, 1.5]          # for rank 1, 2, 3
+    tuning:                # glmnet: penalty x mixture, grouped CV by entity, one-SE rule
+      folds: 5
+      penalty_log10: [-4, -1]
+      n_penalty: 15
+      mixture: [0.5, 1]                # 1 = LASSO, below 1 = elastic net
+    forest: {trees: 300, min_n: 20}    # ranger random forest, the comparison model
+    bootstrap_reps: 20     # cluster bootstrap of the coefficients (entities resampled)
+    economics:             # contact whom? expected profit = p x uplift x value - cost
+      cost_per_contact: 15
+      uplift: 0.10         # share of would-be churners a contact saves
+      value: "revenue_lifetime / (tenure_days + 1) * 90"   # at stake: the next 90 days at the
+                           # entity's lifetime pace (a dplyr expression on gold features; recent
+                           # revenue would undervalue churners, who have usually stopped buying)
 
 features:                  # step 21: one row per behavioural feature in the spec file
   spec_file: config/features.csv

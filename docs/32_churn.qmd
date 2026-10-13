@@ -1,0 +1,200 @@
+---
+title: "32 · Churn: who will leave? (supervised)"
+---
+
+| step | code | run it |
+|---|---|---|
+| 32 churn | `R/32_churn.R`, helpers in `R/30_model_metrics.R`, settings in `models.churn` of `config/domain.yml` | `Rscript scripts/32_churn.R` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+models_attach()
+bundle <- churn_train(demo$con, demo$cfg)
+c <- demo$cfg$models$churn
+pal_set <- c(train = "#2a78d6", calibration = "#1baf7a", holdout = "#eb6834")
+```
+
+The question: **which customers will have no active day in the next `r c$horizon_days` days?**
+The label is `r c$label` from `training_table`, the predictors are every gold feature, and the
+answer is a calibrated probability per customer and snapshot date. The method comes from the
+RD_churn project, moved onto the lake's grain (customer × snapshot).
+
+| step | what happens | why |
+|---|---|---|
+| 1. split | train → gap → calibration → gap → holdout | the model is judged on a future it has never seen |
+| 2. recipe | flag "never happened", impute, log long tails, standardise, dummy-encode | the same preprocessing at training and scoring time |
+| 3. tuning | grouped 5-fold CV over penalty × mixture | choose how sparse the model is |
+| 4. final fit | refit on all training rows | |
+| 5. calibration | Platt scaling on the calibration window | turn scores into honest probabilities |
+| 6. evaluation | AUC, Brier, calibration on the holdout; a random forest for comparison | ranking *and* probability quality |
+| 7. stability | cluster bootstrap of the coefficients | which drivers are robust |
+| 8. economics | expected profit of contacting customers | a contact threshold in money terms |
+
+**Why a penalised logistic regression?** It is fast, stable and *explainable*: every prediction
+splits exactly into one contribution per feature. The penalty selects features (LASSO sets weak
+coefficients to exactly zero). The random forest shows how much a more flexible model would add.
+
+## 1. The split: no label may see the future it is tested on
+
+Each row's label looks `r c$horizon_days` days ahead. If calibration started right after training,
+the last training labels would already "know" calibration days. So the windows are counted back
+from the last snapshot with an observed label, with **gaps exactly one horizon long**:
+
+```{r}
+#| fig-height: 2.4
+w <- bundle$windows |> mutate(set = factor(set, names(pal_set)), y = as.numeric(set))
+ggplot(w) +
+  geom_rect(aes(xmin = start, xmax = end, ymin = y - 0.3, ymax = y + 0.3, fill = set)) +
+  geom_rect(aes(xmin = end, xmax = end + c$horizon_days, ymin = y - 0.3, ymax = y + 0.3, fill = set), alpha = 0.25) +
+  geom_text(aes(x = end + c$horizon_days, y = y, label = str_c("  ", set)), hjust = 0) +
+  scale_fill_manual(values = pal_set, guide = "none") +
+  scale_y_continuous(breaks = NULL) +
+  labs(x = NULL, y = NULL, subtitle = "Solid: the window's snapshots; pale: the days their labels look ahead")
+```
+
+## 2. The recipe
+
+```r
+recipe(train) |>
+  step_indicate_na(all_numeric_predictors()) |>   # "never happened" (NA) gets its own 0/1 column
+  step_impute_median(all_numeric_predictors()) |>
+  step_log(<long-tailed features>, offset = 1) |>
+  step_zv(all_predictors()) |>
+  step_normalize(all_numeric_predictors()) |>      # coefficients per standard deviation
+  step_dummy(all_nominal_predictors())
+```
+
+In the lake a missing `days_since_last_purchase` means *never purchased*: a fact, not a gap.
+`step_indicate_na()` keeps it as its own column before the median fills the number. Rows are
+weighted by tier (`case_weights`): missing a premium churner costs more.
+
+## 3. Tuning: how sparse?
+
+The folds are **grouped by customer**: all snapshots of a customer land in the same fold, or CV
+would train on a customer's one week and test on their next. The chosen model is the sparsest
+(largest penalty) whose AUC is within one standard error of the best:
+
+```{r}
+#| fig-height: 3
+bundle$tuning |>
+  filter(.metric == "roc_auc") |>
+  ggplot(aes(penalty, mean, colour = factor(mixture))) +
+  geom_line() + geom_point() +
+  geom_vline(xintercept = bundle$best$penalty, linetype = "dashed") +
+  scale_x_log10() +
+  labs(y = "CV ROC AUC", colour = "mixture (1 = LASSO)",
+       subtitle = str_glue("Dashed: chosen penalty {signif(bundle$best$penalty, 2)}, mixture {bundle$best$mixture}"))
+```
+
+## 4. What moves the odds of churn?
+
+```{r}
+#| fig-height: 5
+bundle$coefficients |>
+  filter(term != "(Intercept)", beta != 0) |>
+  slice_max(abs(beta), n = 20) |>
+  mutate(direction = if_else(beta > 0, "raises churn", "lowers churn")) |>
+  ggplot(aes(exp(beta) - 1, reorder(term, beta), fill = direction)) +
+  geom_col() +
+  scale_fill_manual(values = c("raises churn" = "#e34948", "lowers churn" = "#2a78d6")) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "change in churn odds per standard deviation (or vs the reference level)", y = NULL, fill = NULL)
+```
+
+`r sum(bundle$coefficients$beta != 0) - 1` of `r nrow(bundle$coefficients) - 1` columns kept a
+non-zero coefficient.
+
+## 5–6. Calibration and evaluation
+
+Platt scaling fits $p_{cal} = \text{logit}^{-1}(a + b \cdot \text{logit}(p_{raw}))$ on the
+calibration window. It never changes the ranking (AUC), only the level:
+
+```{r}
+bundle$metrics |>
+  select(set, n, rate, mean_predicted, auc, brier_skill, cal_intercept, cal_slope) |>
+  mutate(across(c(rate, mean_predicted), \(x) scales::percent(x, 0.1)), across(c(auc, brier_skill, cal_intercept, cal_slope), \(x) round(x, 3))) |>
+  knitr::kable()
+```
+
+*AUC*: ranking (0.5 random, 1 perfect). *Brier skill*: improvement over predicting the base rate.
+*Calibration*: ideal intercept 0, slope 1.
+
+```{r}
+#| fig-height: 3.6
+#| layout-ncol: 2
+bundle$scored |>
+  mutate(set = factor(set, names(pal_set)), truth = factor(y, levels = c(1, 0))) |>
+  group_by(set) |>
+  yardstick::roc_curve(truth, p) |>
+  ggplot(aes(1 - specificity, sensitivity, colour = set)) +
+  geom_abline(linetype = "dashed", colour = "grey70") + geom_path() +
+  scale_colour_manual(values = pal_set) + coord_equal() +
+  labs(title = "ROC curves", x = "false positive rate", y = "share of churners caught")
+
+with(filter(bundle$scored, set == "holdout"), calibration_bins(p, y)) |>
+  ggplot(aes(predicted, observed)) +
+  geom_abline(linetype = "dashed", colour = "grey70") +
+  geom_errorbar(aes(ymin = observed - 1.96 * se, ymax = observed + 1.96 * se), width = 0, alpha = 0.5) +
+  geom_line() + geom_point() +
+  scale_x_continuous(labels = scales::percent) + scale_y_continuous(labels = scales::percent) +
+  labs(title = "Reliability on the holdout", x = "predicted churn", y = "observed churn")
+```
+
+The comparison model, a random forest on the same recipe and calibrated the same way, reaches a
+holdout AUC of **`r round(bundle$forest$auc, 3)`** (glmnet:
+`r round(filter(bundle$metrics, set == "holdout")$auc, 3)`). When the gap is small, the
+explainable model wins the trade-off.
+
+## 7. Which drivers are robust?
+
+The model is refit on resampled **customers** (not rows: one customer's snapshots are not
+independent). A driver selected in nearly every resample, always with the same sign, is robust:
+
+```{r}
+bundle$bootstrap |>
+  filter(selected >= 0.5) |>
+  slice_max(abs(median), n = 12) |>
+  transmute(term, selected = scales::percent(selected), `odds ratio` = round(exp(median), 2),
+            `95% interval` = str_c(round(exp(lower), 2), " – ", round(exp(upper), 2)),
+            `same sign` = scales::percent(same_sign)) |>
+  knitr::kable()
+```
+
+## 8. Whom should we contact?
+
+On the last holdout snapshot (the decision date), contacting a customer is worth
+$p \times \text{uplift} \times \text{value} - \text{cost}$, with value = `r c$economics$value`
+(the next 90 days at the customer's lifetime pace), uplift `r scales::percent(c$economics$uplift)`
+and cost `r c$economics$cost_per_contact` per contact:
+
+```{r}
+#| fig-height: 3
+bundle$profit |>
+  pivot_longer(c(expected, realised), names_to = "profit") |>
+  ggplot(aes(threshold, value, colour = profit)) +
+  geom_hline(yintercept = 0, colour = "grey70") + geom_line() +
+  { if (!is.na(bundle$threshold)) geom_vline(xintercept = bundle$threshold, linetype = "dashed") } +
+  labs(x = "contact everyone with p(churn) >= threshold", y = "profit",
+       subtitle = "expected: from the probabilities; realised: from what actually happened")
+```
+
+```{r}
+holdout <- filter(bundle$scored, set == "holdout", snapshot_date == max(snapshot_date))
+compare_strategies(holdout$p, holdout$y, cutoffs = c(0.3, 0.5, 0.7), top_shares = c(0.05, 0.1, 0.2)) |>
+  mutate(across(c(contacted_share, capture_rate, precision), \(x) scales::percent(x, 0.1)), lift = round(lift, 1)) |>
+  knitr::kable()
+```
+
+When the expected and realised curves agree, the probabilities can be trusted for money
+decisions; where they part, the realised one is the honest one.
+
+## Using the model
+
+`Rscript scripts/32_churn.R` trains and saves `data/models/churn.rds` (about 1 MB: the fitted
+workflow without its training data, the Platt numbers, the metrics) and registers the training in
+`data/_meta/models.csv`. Training is seeded and the frame sorted, so a retrain on the same lake
+gives the same model.
+
+Next: [Segments](31_segments.qmd) for the groups; scoring every new snapshot comes next.

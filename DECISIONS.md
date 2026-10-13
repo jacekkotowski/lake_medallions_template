@@ -493,3 +493,36 @@ and easy to learn.
   DOUBLE).
 * **Verified:** segments tests (skip until trained, every snapshot assigned, reproducible, split
   gaps); docs page 31 renders.
+
+## 2026-10-13 — Cleanup phase 6b: the churn model (step 32)
+
+* **Ported from RD_churn 03** onto the lake: label `churned_30d`, predictors = every gold feature
+  (minus `models.churn.exclude`); glmnet logistic regression tuned over penalty × mixture on CV
+  folds grouped by entity, the one-standard-error rule, refit on train, Platt scaling on the
+  calibration window, evaluation on the holdout; tier case weights; cluster bootstrap of the
+  coefficients; contact economics. New: a ranger random forest on the same recipe as the
+  comparison model. Helpers ported to `R/30_model_metrics.R` (yardstick for AUC, purrr, no globals).
+* **Recipe change from RD_churn:** a missing `days_since_*` means "never happened" in the lake, so
+  `step_indicate_na()` keeps it as a 0/1 column before median imputation. Step order matters:
+  `step_log()` before `step_zv()` — in a small CV fold a named column can be constant, and
+  `step_zv()` would drop it before `step_log()` looks for it (found by the test lake).
+* **Economics value is a dplyr expression in config:** `revenue_lifetime / (tenure_days + 1) * 90`.
+  RD_churn's recent revenue (`revenue_90d`) made every threshold lose money here: likely churners
+  have usually stopped buying already. When no threshold is profitable the bundle says NA.
+* **Real lake:** holdout AUC 0.974 (forest 0.980), calibration slope 1.11, 28 non-zero
+  coefficients, best contact threshold p >= 0.84; training 113 s.
+* **Three traps found and fixed, each with a test:**
+  1. *Not reproducible:* DuckDB returns rows in no fixed order, so CV folds changed between
+     trainings. Model frames are sorted (`arrange(snapshot_date, <entity>)`), and training seeds
+     once at its start (`withr::local_seed`) for tune's internal draws too.
+  2. *41 MB model files:* a fitted workflow keeps its training rows (the mold), the recipe
+     template, and — via `~case_wt` and every recipe step's quosures — the environment of the
+     function that built it, with all its data frames. `model_trim()` empties the copies; recipes are
+     built in small functions that hold only a zero-row template. Now 1 MB; tests check predictions
+     are identical after trimming.
+  3. *Masked functions:* `models_attach()` put recipes and scales in front of the core, so
+     `recipes::fixed()` and `scales::discard()` replaced `stringr::fixed()` and `purrr::discard()`
+     mid-session (features tests failed after the churn tests). The modelling packages are now
+     attached behind the core (`library(..., pos = <end>)`); a test checks the core names win.
+* **Tests:** a model lake (`model_cfg()`: 8 months, 200 customers, tiny tuning grid) trained once per
+  test file. 182 expectations pass.

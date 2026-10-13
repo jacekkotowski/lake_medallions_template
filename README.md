@@ -43,6 +43,7 @@ Data science (steps 3x) trains on `training_table` and writes back to the lake:
 
 ```bash
 Rscript scripts/31_segments.R        # k-means behaviour segments, assigned to every snapshot
+Rscript scripts/32_churn.R           # calibrated churn model (glmnet, random forest to compare)
 ```
 
 ```r

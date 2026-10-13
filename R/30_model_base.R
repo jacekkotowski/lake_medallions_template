@@ -14,10 +14,15 @@
 #' Attach the modelling packages (kept out of R/setup.R, so the lake loads fast without them)
 #' @return invisible NULL
 models_attach <- function() {
-  # one library() per package, spelled out: renv finds dependencies by reading these calls
+  # Attached BEHIND the core packages (pos = the end of the search path): recipes::fixed() and
+  # scales::discard() would otherwise mask stringr::fixed() and purrr::discard(), which the lake's
+  # code uses, in the middle of a run (test-segments.R guards this).
+  # One library() per package, spelled out: renv finds dependencies by reading these calls.
+  at <- \() length(search())
   suppressPackageStartupMessages({
-    library(rsample); library(recipes); library(parsnip); library(workflows)
-    library(tune); library(dials); library(yardstick); library(tidyclust)
+    library(scales, pos = at()); library(rsample, pos = at()); library(recipes, pos = at())
+    library(parsnip, pos = at()); library(workflows, pos = at()); library(tune, pos = at())
+    library(dials, pos = at()); library(yardstick, pos = at()); library(tidyclust, pos = at())
   })
 }
 
@@ -68,7 +73,31 @@ model_features <- function(con, cfg, snapshots, features) {
   rows |>
     select(snapshot_date, all_of(cfg$entity), all_of(features)) |>
     collect() |>
+    arrange(snapshot_date, .data[[cfg$entity]]) |>   # DuckDB's row order is not fixed; models need it to be
     mutate(across(where(is.character), as.factor))
+}
+
+#' Drop the training data a fitted workflow carries along (prediction does not need it)
+#'
+#' A workflow keeps its baked training rows (the "mold"), the recipe's template data, and the case
+#' weights formula `~case_wt` with the whole environment it was written in (every data frame of
+#' the training function): 16-40 MB for the churn model, against 0.2 MB that prediction uses (the
+#' prepped recipe and the engine fit). The tests check that predictions are identical after.
+#' @param fit fitted workflow
+#' @return the same workflow, without the data copies
+model_trim <- function(fit) {
+  zero <- \(x) if (is.data.frame(x)) x[0, , drop = FALSE] else x
+  fit$pre$mold$predictors <- zero(fit$pre$mold$predictors)
+  fit$pre$mold$outcomes <- zero(fit$pre$mold$outcomes)
+  fit$pre$mold$extras$roles <- map(fit$pre$mold$extras$roles, zero)
+  fit$pre$case_weights <- NULL
+  if (!is.null(fit$pre$actions$case_weights)) {   # prediction needs no weights: drop the environment
+    attr(fit$pre$actions$case_weights$col, ".Environment") <- globalenv()
+  }
+  if (!is.null(fit$pre$actions$recipe$recipe)) {
+    fit$pre$actions$recipe$recipe$template <- zero(fit$pre$actions$recipe$recipe$template)
+  }
+  fit
 }
 
 #' Save a trained model and register it in data/_meta/models.csv
@@ -81,6 +110,7 @@ model_save <- function(cfg, name, model, summary = tibble()) {
   path <- file.path(cfg$paths$models, str_c(name, ".rds"))
   model$name <- name
   model$trained_at <- format(Sys.time(), "%Y-%m-%d %H:%M:%S")
+  if (inherits(model$fit, "workflow")) model$fit <- model_trim(model$fit)
   saveRDS(model, path)
   registry <- file.path(cfg$paths$meta, "models.csv")
   dir.create(cfg$paths$meta, recursive = TRUE, showWarnings = FALSE)

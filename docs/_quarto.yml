@@ -19,6 +19,7 @@ website:
       - section: "3x · Data science"
         contents:
           - 31_segments.qmd
+          - 32_churn.qmd
       - section: "4x · Presentation"
         contents:
           - 40_presentation.qmd

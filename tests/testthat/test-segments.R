@@ -38,6 +38,13 @@ test_that("training twice gives the same segments (seeded)", {
   expect_equal(predict(a$fit, rows), predict(b$fit, rows))
 })
 
+test_that("attaching the modelling packages never masks a function the lake uses", {
+  models_attach()
+  core <- c(fixed = "stringr", discard = "purrr", col_factor = "readr", all_of = "tidyselect")
+  first <- imap_chr(core, \(pkg, fn) environmentName(environment(get(fn, envir = globalenv()))))
+  expect_equal(unname(first), unname(core))
+})
+
 test_that("the split keeps one label horizon between train, calibration and holdout", {
   snapshots <- seq(as.Date("2025-01-05"), by = "week", length.out = 40)
   w <- model_split(snapshots, horizon = 30, cfg)

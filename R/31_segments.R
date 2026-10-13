@@ -33,11 +33,7 @@ segments_train <- function(con, cfg) {
   s <- cfg$models$segments
   snapshots <- lake_dates(cfg, "gold", "features", "snapshot_date") |> tail(s$reference_weeks)
   rows <- model_features(con, cfg, snapshots, s$features)
-  rec <- recipe(~ ., data = rows) |>
-    update_role(snapshot_date, all_of(cfg$entity), new_role = "id") |>
-    step_log(all_of(s$log), offset = 1) |>        # log(1 + x): one big spender does not set the scale
-    step_normalize(all_predictors())               # every feature in standard deviations
-
+  rec <- segments_recipe(rows, cfg)
   silhouettes <- segments_silhouette(rec, rows, seq(s$k_range[[1]], s$k_range[[2]]), cfg)
   k <- if (identical(s$k, "auto")) silhouettes$k[which.max(silhouettes$silhouette)] else as.integer(s$k)
   fit <- withr::with_seed(cfg$models$seed,
@@ -50,6 +46,21 @@ segments_train <- function(con, cfg) {
              tibble(k = k, reference_from = min(snapshots), reference_to = max(snapshots),
                     rows = nrow(rows), silhouette = max(silhouettes$silhouette)))
   invisible(model)
+}
+
+#' The segments recipe: log of long tails, then z-scores
+#'
+#' Built here, apart from the training code: recipe steps keep a reference to the environment they
+#' were created in, which is saved with the model, so only a zero-row template may live in it.
+#' @param rows feature rows (only their columns are used); @param cfg config list
+#' @return unprepared recipe
+segments_recipe <- function(rows, cfg) {
+  template <- rows[0, ]
+  rm(rows)
+  recipe(~ ., data = template) |>
+    update_role(snapshot_date, all_of(cfg$entity), new_role = "id") |>
+    step_log(!!!rlang::syms(unlist(cfg$models$segments$log)), offset = 1) |>   # log(1 + x): one big spender does not set the scale
+    step_normalize(all_predictors())               # every feature in standard deviations
 }
 
 #' Average silhouette width for each k: how well separated the segments are (higher = better)
