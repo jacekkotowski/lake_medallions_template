@@ -46,7 +46,7 @@ test_that("every step is logged to runs.csv, and a failure names its step and is
   expect_true(all(runs$status == "ok"))
   expect_equal(runs$rows[runs$step == "silver"], 12)
 
-  broken <- spec |> mutate(sql = if_else(name == "tenure_days", "no_such_column", sql))
+  broken <- spec |> mutate(code = if_else(name == "tenure_days", "no_such_column", code))
   err <- expect_error(run_daily(cfg, broken, days = as.Date("2025-01-26")), class = "pipeline_error")
   expect_equal(err$step, "gold")
   runs <- read_csv(file.path(cfg$paths$meta, "runs.csv"), show_col_types = FALSE)

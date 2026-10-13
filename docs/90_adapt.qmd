@@ -16,7 +16,7 @@ subscriptions, gaming, telecoms, banking, health services, B2B usage and machine
 
 | here | in your business | where it lives |
 |---|---|---|
-| `customer_id` | subscriber, player, patient, account, device | every SQL file, the contracts |
+| `customer_id` | subscriber, player, patient, account, device | the contracts, the simulator SQL and the R stages (silver, gold, labels); not yet one config setting |
 | event types (`visit`, `purchase`, …) | sessions, payments, logins, claims, calls | `config/contracts/events.yml`, `config: silver` |
 | `campaign_contact` / `campaign_response` | any outreach and the reaction to it | same |
 | `tier` (a ranked category) | plan, VIP level, segment, risk band | `config: tiers` |
@@ -66,18 +66,21 @@ event filter, so it is one row:
 support_days_90d,intensity,count_days,,90,n_support > 0,,Days with a support contact in the last 90 days
 ```
 
-The engine compiles it to:
+`where` and `expression` are dplyr code, so a comparison is `==`, a missing value is handled with
+`na_if()` / `coalesce()`, and categories use `case_when()`. The engine compiles the row to one
+dplyr expression:
 
 ```{r}
 tibble(name = "support_days_90d", group = "intensity", family = "count_days", column = NA,
        window = 90L, where = "n_support > 0", expression = NA, description = "") |>
-  spec_compile() |> pull(sql) |> cat()
+  spec_compile() |> pull(code) |> cat()
 ```
 
 Then:
-1. Run `Rscript scripts/run_tests.R`. Validation catches typos.
+1. Run `Rscript scripts/run_tests.R`. Validation catches typos and names it can't resolve.
 2. Run `Rscript scripts/run_rebuild.R`. The feature is backfilled for every snapshot.
-3. Read `data/_meta/features_compiled.sql` to see the exact SQL.
+3. Read `data/_meta/feature_catalog.csv` (the dplyr code) or `data/_meta/features_compiled.sql`
+   (the SQL DuckDB ran).
 
 Combinations that need **no new code**:
 - any sum, count or max over any window with any filter;
@@ -88,8 +91,8 @@ Combinations that need **no new code**:
 - any ratio, difference or bucket of features (`derived`).
 
 A genuinely new *kind* of feature (a median, a streak, a distinct count over days) is a new family:
-one template line in `family_templates` (`R/21_features_spec.R`), plus a hand-checked expectation in
-`tests/testthat/test-features.R`.
+one row in `feature_families()` (`R/21_features_spec.R`) with its dplyr template, plus a
+hand-checked expectation in `tests/testthat/test-features.R`.
 
 ## Recipe: point it at your data
 

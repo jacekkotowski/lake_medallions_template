@@ -1,9 +1,10 @@
 # =============================================================================
-# 00 · db — infrastructure: the DuckDB connection and SQL-file rendering.
+# 00 · db — infrastructure: the DuckDB connection, staging, the compiled SQL kept for readers, and
+# SQL-file rendering (only the simulator is a SQL file now; every layer is dbplyr).
 # Inputs:    cfg$engine; templates in sql/*.sql with {placeholders} (glue syntax — a literal brace in
 #            SQL, e.g. a struct {'a': 1}, is written {{'a': 1}} in the file)
 # Outputs:   a DBI connection; rendered SQL for DBI::dbExecute() / DBI::dbGetQuery()
-# Called by: every layer (bronze, silver, features, views), tests and docs
+# Called by: every step, tests and docs
 # =============================================================================
 
 #' Open an in-memory DuckDB connection
@@ -31,17 +32,29 @@ db_stage <- function(con, name, query) {
   glue_sql("SELECT * FROM {`name`}", .con = con)
 }
 
-#' Show what one CTE of a query produces — a teaching aid for the docs
+#' A temporary view on a connection: how a step hands its date range to a fixed query
+#' @param con DBI connection; @param name view name; @param query SQL
+#' @return invisible name
+db_temp_view <- function(con, name, query) {
+  DBI::dbExecute(con, glue_sql("CREATE OR REPLACE TEMP VIEW {`name`} AS {query}", .con = con))
+  invisible(name)
+}
+
+# Rendered SQL, by a hash of what it depends on (see sql_once)
+sql_cache <- new.env(parent = emptyenv())
+
+#' Render a dbplyr query once per R session and reuse the SQL text
 #'
-#' Keeps the query's WITH chain and replaces its final top-level SELECT (the last line starting
-#' with SELECT) by `SELECT * FROM <cte>`.
-#' @param query rendered SQL whose last statement starts at the beginning of a line
-#' @param cte name of the CTE to look at
+#' dbplyr needs about a second to translate the gold chain. A step therefore reads its date range
+#' from a temporary view (silver_input, gold_snapshots, ...), so the SQL text depends only on the
+#' config, and is rendered once instead of once per day of a daily run.
+#' @param key everything the SQL depends on (config parts, the feature spec)
+#' @param build function without arguments returning the lazy table
 #' @return `DBI::SQL`
-sql_preview <- function(query, cte) {
-  final_select <- str_locate_all(query, regex("^SELECT", multiline = TRUE))[[1]]
-  head <- str_sub(query, 1, final_select[nrow(final_select), "start"] - 1)
-  DBI::SQL(str_c(head, "SELECT * FROM ", cte))
+sql_once <- function(key, build) {
+  hash <- rlang::hash(key)
+  if (is.null(sql_cache[[hash]])) sql_cache[[hash]] <- DBI::SQL(dbplyr::sql_render(build()))
+  sql_cache[[hash]]
 }
 
 #' Save the SQL a step ran next to the lake, so a reader sees exactly what DuckDB executed

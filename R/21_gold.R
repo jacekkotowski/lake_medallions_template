@@ -3,14 +3,16 @@
 # A snapshot is a pure function of silver up to its date: building it twice gives the same rows,
 # and building it later (when more days exist) gives the same rows too. That is why there is no
 # state table and no separate "daily" code path.
-# Reads:   silver customer_day; the compiled spec (R/21_features_spec.R); sql/gold_features.sql
+# Five dplyr stages on lazy tables, compiled by dbplyr into one query that DuckDB runs:
+#   gold_daily()  ->  gold_aggregate()  [+ gold_moments()]  ->  gold_population()  ->  gold_derive()
+# Reads:   silver customer_day; config/calendar.csv; the compiled spec (R/21_features_spec.R)
 # Writes:  data/lake/gold/features/snapshot_date=YYYY-MM-DD/data_0.parquet,
 #          data/_meta/features_compiled.sql, data/_meta/feature_catalog.csv
-# Checks:  the assembled query binds (names the broken feature); config/contracts/features.yml
+# Checks:  the query binds (names the broken feature); config/contracts/features.yml
 # Config:  snapshots.cadence, snapshots.max_days_inactive; config/features.csv; config/calendar.csv
 # Adapt:   a new feature = one row in config/features.csv (skill add-feature)
 # Run:     Rscript scripts/21_gold.R [from [to]]        (or as part of run_rebuild / run_daily)
-# Called by: step_gold() via the pipeline (R/00_pipeline.R); tests
+# Called by: step_gold() via the pipeline (R/00_pipeline.R); tests; docs
 # =============================================================================
 
 #' Pipeline step "gold": rebuild the snapshots that fall in a date range
@@ -38,48 +40,6 @@ snapshot_dates <- function(cfg, date_from, date_to) {
   days[keep]
 }
 
-#' Assemble the gold query for some snapshots
-#' @param con DBI connection
-#' @param cfg config list
-#' @param spec compiled spec from `spec_load()`
-#' @param snapshots Date vector
-#' @return `DBI::SQL`
-gold_sql <- function(con, cfg, spec, snapshots) {
-  lines <- \(kind, lead) {
-    rows <- spec |> filter(kind == !!kind)
-    if (nrow(rows) == 0) return(DBI::SQL(""))
-    DBI::SQL(str_c(lead, rows$sql, " AS ", DBI::dbQuoteIdentifier(con, rows$name), collapse = ""))
-  }
-  sql_render("gold_features", con = con,
-    snapshot_dates = snapshots,
-    calendar_file = cfg$calendar_file,
-    silver_scan = lake_scan(cfg, "silver", "customer_day", "activity_date", con),
-    max_days_inactive = cfg$snapshots$max_days_inactive,
-    moment_lines = lines("moment", ",\n           "),
-    aggregate_lines = lines("aggregate", ",\n           "),
-    derived_lines = lines("derived", ",\n           "),
-    feature_columns = DBI::SQL(str_flatten(DBI::dbQuoteIdentifier(con, spec$name), ", ")))
-}
-
-#' Check that the gold query binds; if not, name the feature that breaks it
-#'
-#' EXPLAIN binds every column and function without running anything. On failure each feature is
-#' tried alone (with every non-derived feature present, so derived ones can resolve their inputs).
-#' @inheritParams gold_sql
-#' @return invisible TRUE, or aborts with class "spec_error"
-gold_check_sql <- function(con, cfg, spec, snapshots) {
-  binds <- \(s) tryCatch({ DBI::dbGetQuery(con, str_c("EXPLAIN ", gold_sql(con, cfg, s, snapshots[1]))); TRUE },
-                         error = \(e) conditionMessage(e))
-  if (isTRUE(binds(spec))) return(invisible(TRUE))
-  base <- spec |> filter(kind != "derived")
-  problems <- spec |>
-    mutate(result = map(name, \(n) binds(if (n %in% base$name) filter(spec, name == n) else bind_rows(base, filter(spec, name == n))))) |>
-    filter(!map_lgl(result, isTRUE)) |>
-    mutate(problem = str_c(name, ": ", map_chr(result, \(r) str_squish(str_extract(r, "^[^\n]*\n?[^\n]*"))))) |>
-    pull(problem)
-  spec_abort(if (length(problems)) problems else "the assembled query does not bind; see data/_meta/features_compiled.sql")
-}
-
 #' Build gold features for some snapshot dates
 #' @param con DBI connection
 #' @param cfg config list
@@ -91,23 +51,161 @@ gold_build <- function(con, cfg, spec, snapshots) {
   if (length(snapshots) == 0 || length(lake_dates(cfg, "silver", "customer_day", "activity_date")) == 0) {
     return(tibble(date = as.Date(character()), rows = integer()))
   }
-  query <- gold_sql(con, cfg, spec, snapshots)
+  gold_prepare(con, cfg, snapshots)
+  key <- list("gold", spec$name, spec$kind, spec$code, cfg$snapshots$max_days_inactive, cfg$calendar_file)
+  query <- tryCatch(sql_once(key, \() gold_features(con, cfg, spec)),
+                    error = \(e) NULL)   # a feature that cannot even be translated: gold_check names it
+  gold_check(con, cfg, spec, query)
   gold_write_catalog(cfg, spec, query)
-  gold_check_sql(con, cfg, spec, snapshots)
 
   staged <- db_stage(con, "gold_rows", query)
   contract_check(con, staged, contract_load("features"), more_columns = spec$name)
   lake_write(con, cfg, staged, "gold", "features", "snapshot_date", mode = "replace")
 }
 
+#' Hand the snapshot dates to the gold query: a temporary table of dates, and a view of the silver
+#' days up to the last of them (a partition filter: later days' folders are not read)
+#' @param con DBI connection; @param cfg config list; @param snapshots Date vector
+#' @return invisible NULL
+gold_prepare <- function(con, cfg, snapshots) {
+  DBI::dbWriteTable(con, "gold_snapshots", tibble(snapshot_date = as.Date(snapshots)), temporary = TRUE, overwrite = TRUE)
+  db_temp_view(con, "gold_silver", glue_sql(
+    "SELECT * FROM {lake_scan(cfg, 'silver', 'customer_day', 'activity_date', con)}
+     WHERE activity_date <= {max(as.Date(snapshots))}", .con = con))
+}
+
+#' The whole gold chain, as one lazy query over the dates set by `gold_prepare()`
+#' @param con DBI connection; @param cfg config list; @param spec compiled spec
+#' @return lazy table: snapshot_date, customer_id and one column per feature, in spec order
+gold_features <- function(con, cfg, spec) {
+  snaps <- tbl(con, "gold_snapshots")
+  tbl(con, "gold_silver") |>
+    gold_daily() |>
+    gold_aggregate(snaps, spec) |>
+    left_join(gold_moments(snaps, gold_calendar(con, cfg), spec), by = "snapshot_date") |>
+    gold_population(cfg) |>
+    gold_derive(spec) |>
+    select(snapshot_date, customer_id, all_of(spec$name))
+}
+
+#' Stage 1 · daily: silver plus day-level change events, which need the previous day
+#'
+#' lag() looks at the customer's previous silver day, so it only ever looks back. The running
+#' count of active days serves the count_since_last family.
+#' @param silver silver customer_day (lazy)
+#' @return lazy table, one row per customer per day
+gold_daily <- function(silver) {
+  silver |>
+    group_by(customer_id) |>
+    window_order(activity_date) |>                    # LAG(...) OVER (PARTITION BY customer_id ORDER BY activity_date)
+    mutate(tier_changed = coalesce(as.integer(tier_rank_eod != lag(tier_rank_eod)), 0L),
+           tier_up      = coalesce(as.integer(tier_rank_eod >  lag(tier_rank_eod)), 0L),
+           tier_down    = coalesce(as.integer(tier_rank_eod <  lag(tier_rank_eod)), 0L),
+           active_days_so_far = as.integer(cumsum(is_active))) |>
+    ungroup()
+}
+
+#' Stage 2 · aggregate: every behavioural feature is one summary over the days up to the snapshot
+#' @param daily lazy table from `gold_daily()`; @param snaps lazy table of snapshot dates
+#' @param spec compiled spec
+#' @return lazy table, one row per snapshot x customer with history up to it
+gold_aggregate <- function(daily, snaps, spec) {
+  features <- spec_exprs(spec, "aggregate")
+  snaps |>
+    inner_join(daily, by = join_by(snapshot_date >= activity_date)) |>   # THE leakage guard: nothing after S
+    group_by(snapshot_date, customer_id) |>
+    summarise(first_active_date = min(if_else(is_active == 1, activity_date, NA), na.rm = TRUE),   # for the population
+              last_active_date  = max(if_else(is_active == 1, activity_date, NA), na.rm = TRUE),
+              !!!features, .groups = "drop")
+}
+
+#' Calendar features: the same for every customer on a snapshot date (planned dates are known)
+#' @param snaps lazy table of snapshot dates; @param calendar lazy calendar table; @param spec compiled spec
+#' @return lazy table, one row per snapshot date
+gold_moments <- function(snaps, calendar, spec) {
+  moments <- spec_exprs(spec, "moment")
+  if (length(moments) == 0) return(snaps)
+  snaps |>
+    cross_join(calendar) |>
+    group_by(snapshot_date) |>
+    summarise(!!!moments, .groups = "drop")
+}
+
+#' Stage 3 · population: who gets a row on S — active at least once by S, and recently enough
+#' @param features lazy table; @param cfg config list
+#' @return lazy table, fewer rows
+gold_population <- function(features, cfg) {
+  features |>
+    filter(!is.na(first_active_date),
+           snapshot_date - last_active_date <= !!cfg$snapshots$max_days_inactive)
+}
+
+#' Stage 4 · derive: features computed from features (a derived feature may use any to its left)
+#' @param features lazy table; @param spec compiled spec
+#' @return lazy table, same rows plus the derived columns
+gold_derive <- function(features, spec) {
+  features |> mutate(!!!spec_exprs(spec, "derived"))
+}
+
+#' The compiled features of one kind, as named expressions
+#' @param spec compiled spec; @param kind "aggregate", "moment" or "derived"
+#' @return named list of expressions
+spec_exprs <- function(spec, kind) {
+  rows <- spec[spec$kind == kind, ]
+  map(rows$code, rlang::parse_expr) |> set_names(rows$name)
+}
+
+#' config/calendar.csv as a lazy table
+#' @param con DBI connection; @param cfg config list
+#' @return lazy table
+gold_calendar <- function(con, cfg) {
+  tbl(con, sql(glue_sql("SELECT * FROM read_csv({cfg$calendar_file}, header = true,
+                         types = {{'start_date': 'DATE', 'end_date': 'DATE'}})", .con = con)))
+}
+
+#' Check that the gold query binds; if not, name the feature that breaks it
+#'
+#' EXPLAIN binds every column and function without running anything. On failure: each aggregate and
+#' calendar feature is tried alone (one expression: quick to render), then each derived feature on
+#' top of a view of all the others (so it can resolve its inputs).
+#' @param con,cfg,spec see `gold_build()` (after `gold_prepare()`)
+#' @param query the rendered full query, or NULL if it could not be rendered
+#' @return invisible TRUE, or aborts with class "spec_error"
+gold_check <- function(con, cfg, spec, query) {
+  explain <- \(q) tryCatch({ DBI::dbGetQuery(con, str_c("EXPLAIN ", q)); TRUE }, error = \(e) conditionMessage(e))
+  if (!is.null(query) && isTRUE(explain(query))) return(invisible(TRUE))
+  binds <- \(lazy) tryCatch(explain(dbplyr::sql_render(lazy())), error = \(e) conditionMessage(e))
+
+  base <- spec |> filter(kind != "derived")
+  base_query <- tryCatch(dbplyr::sql_render(gold_features(con, cfg, base)), error = \(e) NULL)
+  base_ok <- !is.null(base_query) && isTRUE(explain(base_query))
+  if (base_ok) db_temp_view(con, "gold_check_base", DBI::SQL(base_query))
+  results <- base |>
+    mutate(result = map(name, \(n) if (base_ok) TRUE else binds(\() gold_features(con, cfg, filter(spec, name == n)))))
+  if (base_ok) {
+    # derived features in order, each on top of the ones before it that passed (a for loop: each
+    # test depends on the previous results)
+    passed <- spec[0, ]
+    for (n in spec$name[spec$kind == "derived"]) {
+      trial <- bind_rows(passed, filter(spec, name == n))
+      result <- binds(\() tbl(con, "gold_check_base") |> gold_derive(trial))
+      if (isTRUE(result)) passed <- trial
+      results <- bind_rows(results, tibble(name = n, result = list(result)))
+    }
+  }
+  problems <- results |>
+    filter(!map_lgl(result, isTRUE)) |>
+    mutate(problem = str_c(name, ": ", map_chr(result, \(r) str_squish(str_extract(r, "^[^\n]*\n?[^\n]*"))))) |>
+    pull(problem)
+  spec_abort(if (length(problems)) problems else "the assembled query does not bind; see data/_meta/features_compiled.sql")
+}
+
 #' Write the compiled query and the expanded feature catalog next to the lake
 #' @param cfg config list; @param spec compiled spec; @param query the assembled gold SQL
 #' @return invisible paths
 gold_write_catalog <- function(cfg, spec, query) {
-  dir.create(cfg$paths$meta, recursive = TRUE, showWarnings = FALSE)
-  sql_path <- file.path(cfg$paths$meta, "features_compiled.sql")
+  sql_path <- meta_write_sql(cfg, "features_compiled.sql", query, "R/21_gold.R from config/features.csv")
   csv_path <- file.path(cfg$paths$meta, "feature_catalog.csv")
-  write_file(str_c("-- Generated by R/21_gold.R from config/features.csv — do not edit; edit the spec.\n", query, "\n"), sql_path)
   spec |>
     mutate(group = factor(group, levels = names(cfg$features$groups)),
            question = unlist(cfg$features$groups)[as.character(group)], .after = group) |>

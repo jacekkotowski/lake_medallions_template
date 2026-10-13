@@ -23,8 +23,8 @@ quality:                   # step 12: soft data-quality checks on each day of br
                            # the rows matching `where`), judged by max / min (fixed limits) or
                            # max_factor (warn below usual / f or above usual * f)
     events:              {metric: "n()", max_factor: 2}
-    customers:           {metric: "n_distinct(customer_id)", max_factor: 2}
-    duplicate_share:     {metric: "1 - n_distinct(event_id) / n()", max: 0.02}
+    customers:           {metric: "n_distinct(customer_id, na.rm = TRUE)", max_factor: 2}
+    duplicate_share:     {metric: "1 - n_distinct(event_id, na.rm = TRUE) / n()", max: 0.02}
     bad_amount_share:    {where: "event_type %in% c('purchase', 'refund')",
                           metric: "mean(if_else(is.na(amount) | amount < 0, 1, 0), na.rm = TRUE)", max: 0.03}
     missing_tier_share:  {metric: "mean(if_else(is.na(tier), 1, 0), na.rm = TRUE)", max: 0.01}
@@ -121,7 +121,7 @@ dashboard:
 explore:                     # apps/explore: Shiny drill-down, like Power BI measures + a hierarchy
   hierarchy: [tier, engagement_segment, customer_id]   # the drill path, top to bottom
   measures:                  # name: a dplyr summary, evaluated in the current drill context
-    customers: n_distinct(customer_id)
+    customers: n_distinct(customer_id, na.rm = TRUE)
     revenue_7d: sum(revenue_7d, na.rm = TRUE)
     churn_rate_30d: mean(churned_30d, na.rm = TRUE)
   port: 4321                 # scripts/41_explore.R serves the app on http://localhost:<port>

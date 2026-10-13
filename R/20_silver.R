@@ -34,10 +34,11 @@ silver_build <- function(con, cfg, date_from, date_to) {
   if (!any(between(bronze_days, as.Date(date_from), as.Date(date_to)))) {
     return(tibble(date = as.Date(character()), rows = integer()))
   }
-  query <- lake_tbl(con, cfg, "bronze", "events", "event_date") |>
-    silver_customer_day(cfg, as.Date(date_from), as.Date(date_to)) |>
-    dbplyr::sql_render() |>
-    DBI::SQL()   # dbplyr's own sql class would be quoted as a string by glue_sql()
+  # the range goes into a view, so the SQL text depends only on the config (rendered once: sql_once)
+  db_temp_view(con, "silver_input", glue_sql(
+    "SELECT * FROM {lake_scan(cfg, 'bronze', 'events', 'event_date', con)}
+     WHERE event_date BETWEEN {as.Date(date_from)} AND {as.Date(date_to)}", .con = con))
+  query <- sql_once(list("silver", cfg$silver, cfg$tiers), \() silver_stages(tbl(con, "silver_input"), cfg))
   meta_write_sql(cfg, "silver_compiled.sql", query, "R/20_silver.R from config silver")
 
   staged <- db_stage(con, "silver_rows", query)
@@ -53,6 +54,14 @@ silver_build <- function(con, cfg, date_from, date_to) {
 silver_customer_day <- function(events, cfg, date_from, date_to) {
   events |>
     filter(between(event_date, !!date_from, !!date_to)) |>   # partition filter: other days' folders are skipped
+    silver_stages(cfg)
+}
+
+#' The four stages, in order
+#' @param events bronze events (lazy); @param cfg config list
+#' @return lazy table, one row per customer per day
+silver_stages <- function(events, cfg) {
+  events |>
     silver_clean(cfg) |>
     silver_deduplicate() |>
     silver_per_day(cfg) |>

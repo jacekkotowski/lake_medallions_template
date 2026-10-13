@@ -1,42 +1,42 @@
 name,group,family,column,windows,where,expression,description
-tenure_days,lifecycle,days_since_first,,,is_active = 1,,Days since the first active day (0 on that day)
+tenure_days,lifecycle,days_since_first,,,is_active == 1,,Days since the first active day (0 on that day)
 days_since_first_purchase,lifecycle,days_since_first,,,n_purchases > 0,,Days since the first purchase; NULL if none yet
-days_to_tenure_anniversary,lifecycle,derived,,,,365 - tenure_days % 365,Days until the next anniversary of the first active day
-engagement_segment,lifecycle,derived,,,,"CASE WHEN tenure_days < 28 THEN 'new' WHEN days_since_last_active <= 7 THEN 'active' WHEN days_since_last_active <= 30 THEN 'cooling' ELSE 'lapsing' END",Lifecycle stage on the snapshot date: new (first 4 weeks) / active / cooling / lapsing
-days_since_last_active,recency,days_since_last,,,is_active = 1,,Days since the most recent active day (0 = active on the snapshot day)
+days_to_tenure_anniversary,lifecycle,derived,,,,365 - tenure_days %% 365,Days until the next anniversary of the first active day
+engagement_segment,lifecycle,derived,,,,"case_when(tenure_days < 28 ~ 'new', days_since_last_active <= 7 ~ 'active', days_since_last_active <= 30 ~ 'cooling', .default = 'lapsing')",Lifecycle stage on the snapshot date: new (first 4 weeks) / active / cooling / lapsing
+days_since_last_active,recency,days_since_last,,,is_active == 1,,Days since the most recent active day (0 = active on the snapshot day)
 days_since_last_purchase,recency,days_since_last,,,n_purchases > 0,,Days since the most recent purchase; NULL if none yet
 days_since_last_support,recency,days_since_last,,,n_support > 0,,Days since the most recent support contact; NULL if none yet
-active_days_{w}d,frequency,count_days,,7;30;90,is_active = 1,,Active days in the last w days (snapshot day included)
-active_days_lifetime,frequency,count_days,,,is_active = 1,,Active days since the first one
+active_days_{w}d,frequency,count_days,,7;30;90,is_active == 1,,Active days in the last w days (snapshot day included)
+active_days_lifetime,frequency,count_days,,,is_active == 1,,Active days since the first one
 purchase_days_90d,frequency,count_days,,90,n_purchases > 0,,Days with a purchase in the last 90 days
 active_share_lifetime,frequency,derived,,,,active_days_lifetime / (tenure_days + 1),Share of days active since the first active day
-avg_days_between_active,frequency,derived,,,,"tenure_days / NULLIF(active_days_lifetime - 1, 0)",Average gap between active days; NULL with a single active day
+avg_days_between_active,frequency,derived,,,,"tenure_days / na_if(active_days_lifetime - 1, 0)",Average gap between active days; NULL with a single active day
 events_{w}d,intensity,sum,n_events,30;90,,,Customer actions in the last w days
-events_per_active_day_30d,intensity,derived,,,,"events_30d / NULLIF(active_days_30d, 0)",Actions per active day over the last 30 days
-high_intensity_days_{w}d,intensity,count_days,,30;90,is_high_intensity_day = 1,,High-intensity days (config silver.flags) in the last w days
+events_per_active_day_30d,intensity,derived,,,,"events_30d / na_if(active_days_30d, 0)",Actions per active day over the last 30 days
+high_intensity_days_{w}d,intensity,count_days,,30;90,is_high_intensity_day == 1,,High-intensity days (config silver.flags) in the last w days
 max_daily_revenue_90d,intensity,max,revenue,90,,,Highest revenue on a single day in the last 90 days
 revenue_{w}d,monetary,sum,revenue,7;30;90,,,Revenue in the last w days
 revenue_lifetime,monetary,sum,revenue,,,,Revenue since the first day
 purchases_90d,monetary,sum,n_purchases,90,,,Purchases in the last 90 days
 refunds_90d,monetary,sum,refund_amount,90,,,Refunded amount in the last 90 days
-big_spend_days_90d,monetary,count_days,,90,is_big_spend_day = 1,,Big-spend days (config silver.flags) in the last 90 days
-avg_basket_90d,monetary,derived,,,,"revenue_90d / NULLIF(purchases_90d, 0)",Average purchase amount over the last 90 days; NULL without purchases
-revenue_trend_30_90,trend,derived,,,,"revenue_30d / NULLIF(revenue_90d / 3, 0)",Last 30 days' revenue against the 90-day monthly average (1 = steady)
-activity_trend_7_30,trend,derived,,,,"(active_days_7d / 7) / NULLIF(active_days_30d / 30, 0)",Active-day rate of the last week against the last month (above 1 = speeding up)
+big_spend_days_90d,monetary,count_days,,90,is_big_spend_day == 1,,Big-spend days (config silver.flags) in the last 90 days
+avg_basket_90d,monetary,derived,,,,"revenue_90d / na_if(purchases_90d, 0)",Average purchase amount over the last 90 days; NULL without purchases
+revenue_trend_30_90,trend,derived,,,,"revenue_30d / na_if(revenue_90d / 3, 0)",Last 30 days' revenue against the 90-day monthly average (1 = steady)
+activity_trend_7_30,trend,derived,,,,"(active_days_7d / 7) / na_if(active_days_30d / 30, 0)",Active-day rate of the last week against the last month (above 1 = speeding up)
 tier_rank,category,last_value,tier_rank_eod,,,,Tier on the snapshot date (1 = lowest)
-days_since_tier_change,category,days_since_last,,,tier_changed = 1,,Days since the tier last changed; NULL if it never did
-days_since_tier_upgrade,category,days_since_last,,,tier_up = 1,,Days since the last upgrade; NULL if never upgraded
-days_since_tier_downgrade,category,days_since_last,,,tier_down = 1,,Days since the last downgrade; NULL if never downgraded
-tier_changes_lifetime,category,count_days,,,tier_changed = 1,,Tier changes so far
-active_days_since_tier_change,category,count_since_last,,,tier_changed = 1,,Active days after the last tier change; NULL if it never changed
+days_since_tier_change,category,days_since_last,,,tier_changed == 1,,Days since the tier last changed; NULL if it never did
+days_since_tier_upgrade,category,days_since_last,,,tier_up == 1,,Days since the last upgrade; NULL if never upgraded
+days_since_tier_downgrade,category,days_since_last,,,tier_down == 1,,Days since the last downgrade; NULL if never downgraded
+tier_changes_lifetime,category,count_days,,,tier_changed == 1,,Tier changes so far
+active_days_since_tier_change,category,count_since_last,,,tier_changed == 1,,Active days after the last tier change; NULL if it never changed
 days_since_last_contact,marketing,days_since_last,,,n_contacts > 0,,Days since we last contacted the customer; NULL if never
 days_since_last_response,marketing,days_since_last,,,n_responses > 0,,Days since the customer last took part in a campaign; NULL if never
 active_days_since_last_response,marketing,count_since_last,,,n_responses > 0,,Active days after the last campaign response; NULL if never responded
 contacts_lifetime,marketing,sum,n_contacts,,,,Campaign contacts received so far
 responses_lifetime,marketing,sum,n_responses,,,,Campaign responses so far
 responses_90d,marketing,sum,n_responses,90,,,Campaign responses in the last 90 days
-response_rate_lifetime,marketing,derived,,,,"responses_lifetime / NULLIF(contacts_lifetime, 0)",Responses per contact; NULL if never contacted
-in_campaign,moments,moment_active,,,moment_type = 'campaign',,1 when a campaign runs on the snapshot date
-days_since_campaign_start,moments,days_since_moment,,,moment_type = 'campaign',,Days since the most recent campaign started
-days_to_next_campaign,moments,days_to_moment,,,moment_type = 'campaign',,Days until the next planned campaign starts (planned dates are known in advance)
-in_holiday_or_season,moments,moment_active,,,"moment_type IN ('holiday', 'season')",,1 when a holiday or a season is on
+response_rate_lifetime,marketing,derived,,,,"responses_lifetime / na_if(contacts_lifetime, 0)",Responses per contact; NULL if never contacted
+in_campaign,moments,moment_active,,,moment_type == 'campaign',,1 when a campaign runs on the snapshot date
+days_since_campaign_start,moments,days_since_moment,,,moment_type == 'campaign',,Days since the most recent campaign started
+days_to_next_campaign,moments,days_to_moment,,,moment_type == 'campaign',,Days until the next planned campaign starts (planned dates are known in advance)
+in_holiday_or_season,moments,moment_active,,,"moment_type %in% c('holiday', 'season')",,1 when a holiday or a season is on

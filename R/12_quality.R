@@ -49,8 +49,11 @@ quality_build <- function(con, cfg, date_from, date_to) {
 #' @param date_from,date_to Date range, inclusive
 #' @return tibble(event_date, check, value), one row per day with events per check
 quality_metrics <- function(con, cfg, date_from, date_to) {
-  bronze <- lake_tbl(con, cfg, "bronze", "events", "event_date") |>
-    filter(between(event_date, !!date_from, !!date_to))   # hive partitions: only these days' folders are read
+  # the range goes into a view (hive partitions: only these days' folders are read), so each
+  # query's SQL text depends only on the config and is rendered once (sql_once)
+  db_temp_view(con, "quality_input", glue_sql(
+    "SELECT * FROM {lake_scan(cfg, 'bronze', 'events', 'event_date', con)}
+     WHERE event_date BETWEEN {date_from} AND {date_to}", .con = con))
   checks <- tibble(check = names(cfg$quality$checks),
                    metric = map_chr(cfg$quality$checks, "metric"),
                    where = map_chr(cfg$quality$checks, \(def) def$where %||% NA_character_))
@@ -58,9 +61,13 @@ quality_metrics <- function(con, cfg, date_from, date_to) {
   checks |>
     split(~ coalesce(where, "")) |>
     map(\(group) {
-      rows <- if (is.na(group$where[1])) bronze else filter(bronze, !!rlang::parse_expr(group$where[1]))
-      metrics <- map(group$metric, \(m) rlang::expr(as.numeric(!!rlang::parse_expr(m)))) |> set_names(group$check)
-      rows |> group_by(event_date) |> summarise(!!!metrics, .groups = "drop") |> collect()
+      query <- sql_once(list("quality", group), \() {
+        bronze <- tbl(con, "quality_input")
+        rows <- if (is.na(group$where[1])) bronze else filter(bronze, !!rlang::parse_expr(group$where[1]))
+        metrics <- map(group$metric, \(m) rlang::expr(as.numeric(!!rlang::parse_expr(m)))) |> set_names(group$check)
+        rows |> group_by(event_date) |> summarise(!!!metrics, .groups = "drop")
+      })
+      DBI::dbGetQuery(con, query) |> as_tibble()
     }) |>
     map(\(wide) pivot_longer(wide, -event_date, names_to = "check", values_to = "value")) |>
     list_rbind()
@@ -79,7 +86,7 @@ quality_judge <- function(metrics, cfg, date_from, date_to) {
                              max_factor = def[["max_factor"]] %||% NA_real_)) |>
     list_rbind()
   # each value is part of the baseline of the same weekday 1..weeks weeks later
-  usual <- metrics |>
+  usual <- metrics |>   # (in R, not SQL: median of the same weekday's earlier values)
     cross_join(tibble(weeks_later = seq_len(weeks))) |>
     mutate(event_date = event_date + 7 * weeks_later) |>
     summarise(usual = median(value, na.rm = TRUE), baseline_days = n(), .by = c(event_date, check))

@@ -404,3 +404,44 @@ and easy to learn.
 * New helpers: `lake_tbl()` (a dataset as a dbplyr table, also used by quality) and
   `meta_write_sql()`.
 * **Verified:** 133 expectations; full rebuild 12 s; dashboard 8/8 PASS; silver docs page renders.
+
+## 2026-10-13 — Cleanup phase 5: gold, labels and views in dbplyr; features.csv in dplyr syntax
+
+* **`sql/` keeps one file, the simulator.** `gold_features.sql`, `views.sql` and
+  `labels_horizon.sql` are gone; `sql_preview()` (a docs helper for CTEs) too.
+* **Gold is dplyr stages** (`R/21_gold.R`): `gold_daily()` (tier changes with `lag()`, running
+  active-day count with `cumsum()`), `gold_aggregate()`, `gold_moments()`, `gold_population()`,
+  `gold_derive()`. The leakage guard is one visible line:
+  `inner_join(snapshots, daily, by = join_by(snapshot_date >= activity_date))`.
+* **`config/features.csv` is dplyr:** `is_active == 1`, `moment_type %in% c(...)`,
+  `na_if(x, 0)`, `%%`, `case_when(..., .default = ...)`. Each family is a dplyr template in
+  `feature_families()`; the compiled code is the catalog's `code` column (was `sql`).
+* **Validation reads the code.** Every `where` and `expression` is parsed as R; it names the feature
+  when the code does not parse, uses `=` (SQL habit), or uses a name that does not exist at that
+  point: silver columns for aggregates, calendar columns for moments, features for derived ones. It
+  caught a rule that was only implicit before: a derived feature may use *every* non-derived
+  feature (they are computed first) plus the derived features to its left.
+* **Labels and every view are dbplyr** (`R/22_views.R`): `views_labels()` builds the censored labels
+  with an inequality join (`join_by(customer_id, snapshot_date < activity_date, window_end >=
+  activity_date)`); views are created from lazy tables by `view_create()`. `views_sql()` is gone,
+  so `archive/shaper/` (which rendered it) no longer runs against the core — allowed by rule 10.
+* **Identical output:** golden test (silver, gold, labels on both test lakes, values and types),
+  the hand-computed feature and label tests, the no-leakage test, and the full rebuild (68,061
+  snapshots; dashboard revenue 7,725,175, 8/8 PASS; explore app the same numbers).
+* **Speed, two findings.**
+  1. dbplyr spends ~90 ms per aggregate without `na.rm = TRUE` (its "missing values are always
+     removed" warning check) and ~3 ms with it. Every generated aggregate now says
+     `na.rm = TRUE`; results are the same because SQL skips NULLs anyway. Rendering the gold query
+     went from 4.3 s to 1 s.
+  2. The date range used to be part of the SQL text, so each day of a daily run re-rendered it.
+     Steps now pass dates through a temp view or table (`silver_input`, `gold_snapshots` +
+     `gold_silver`, `quality_input`) and `sql_once()` renders each query once per session
+     (keyed by a hash of the config it depends on). Per day: silver 0.95 -> 0.54 s, a gold
+     snapshot 1.8 -> 0.7 s.
+  The binding check (`gold_check()`) reuses the rendered query, and on failure tests aggregates one
+  by one and derived features in order on a temp view of the rest (the failure-path test went
+  from ~30 s to a few). Full suite 124 s, as before the phase; full rebuild 15 s (gold 3.9 s).
+* **Known limit, written down:** `customer_id` is now spelled in the R stages too, not only in the
+  contracts and simulator; renaming the entity touches code. A config `entity` name would fix it.
+* **Verified:** 142 expectations; docs re-rendered from scratch (freeze cleared); dashboard 8/8
+  PASS; explore app driven with `shiny::testServer`.

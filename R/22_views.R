@@ -1,24 +1,26 @@
 # =============================================================================
-# Step 22 · views — the semantic layer (sql/views.sql): names for every dataset, plus the label
-# views and training_table. Views are never materialised, so this step writes nothing to the lake.
-# Run: Rscript scripts/22_views.R   (registers them and prints each view's size)
+# Step 22 · views — the semantic layer: a plain name for every dataset, plus the labels and
+# training_table. Views are never materialised, so this step writes nothing to the lake; labels
+# are recomputed from silver on every read and can never go stale.
 # After views_register(con, cfg) every dataset has a plain name — events, customer_day, features,
-# labels, training_table, calendar, tiers, feature_catalog, runs — for SQL or dbplyr:
+# labels, training_table, calendar, tiers, feature_catalog, runs (and quality, when it exists) —
+# for dbplyr or SQL:
 #   tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(churned_30d)
-# Inputs:    the lake (bronze, silver, gold must exist), data/_meta, config/calendar.csv, cfg$tiers
-# Outputs:   views on `con`; or the rendered SQL (views_sql)
-# Called by: tests, docs, dashboards, ad-hoc analysis
+# Reads:   the lake (bronze, silver, gold must exist), data/_meta, config/calendar.csv, cfg$tiers
+# Writes:  views on a connection (each view's SQL comes from a dbplyr pipeline)
+# Config:  labels.horizons_days, tiers
+# Adapt:   another outcome = one more label in views_labels(); another dataset = one row in
+#          views_lake()
+# Run:     Rscript scripts/22_views.R   (registers them and prints each view's size)
+# Called by: tests, docs, dashboards, apps, ad-hoc analysis
 # =============================================================================
 
 #' Stop with a clear message if a layer has no data yet
 #' @param cfg config list
 #' @return invisible TRUE
 views_check_lake <- function(cfg) {
-  missing <- tribble(~layer, ~dataset, ~by,
-                     "bronze", "events", "event_date",
-                     "silver", "customer_day", "activity_date",
-                     "gold", "features", "snapshot_date") |>
-    filter(map_int(pmap(list(layer, dataset, by), \(l, d, b) lake_dates(cfg, l, d, b)), length) == 0)
+  missing <- views_lake() |>
+    filter(required, map_int(pmap(list(layer, dataset, by), \(l, d, b) lake_dates(cfg, l, d, b)), length) == 0)
   if (nrow(missing) > 0) {
     cli::cli_abort(c("No data yet for {str_flatten(missing$dataset, ', ')}.",
                      i = "Build the lake first: {.code Rscript scripts/run_rebuild.R}"))
@@ -26,68 +28,85 @@ views_check_lake <- function(cfg) {
   invisible(TRUE)
 }
 
-#' Render sql/views.sql
-#'
-#' Every file path in the views goes through `path`, so the same semantic layer can be rendered for
-#' this machine (the default) or for another tool that mounts the lake elsewhere.
-#' @param cfg config list
-#' @param con DBI connection, for quoting
-#' @param path function from a path on this machine to the path the SQL will be run against
-#' @return `DBI::SQL`, several statements
-views_sql <- function(cfg, con, path = identity) {
-  horizons <- as.integer(unlist(cfg$labels$horizons_days))
-  label_lines <- horizons |>
-    map_chr(\(h) sql_render("labels_horizon", h = DBI::SQL(h), con = con)) |>
-    str_flatten() |>
-    DBI::SQL()
-  tiers <- unlist(cfg$tiers)
-  tier_rows <- glue_sql("({seq_along(tiers)}, {tiers})", .con = con) |> str_flatten(", ") |> DBI::SQL()
-
-  sql_render("views", con = con,
-    events_scan = lake_scan(cfg, "bronze", "events", "event_date", con, path),
-    customer_day_scan = lake_scan(cfg, "silver", "customer_day", "activity_date", con, path),
-    features_scan = lake_scan(cfg, "gold", "features", "snapshot_date", con, path),
-    calendar_file = path(cfg$calendar_file),
-    tier_rows = tier_rows,
-    catalog_file = path(file.path(cfg$paths$meta, "feature_catalog.csv")),
-    runs_source = run_log_source(con, cfg, path),
-    h_max = max(horizons),
-    label_lines = label_lines)
+#' Lake datasets that get a view; optional ones only when their step has run
+#' @return tibble(view, layer, dataset, by, required)
+views_lake <- function() {
+  tribble(~view, ~layer, ~dataset, ~by, ~required,
+          "events", "bronze", "events", "event_date", TRUE,
+          "customer_day", "silver", "customer_day", "activity_date", TRUE,
+          "features", "gold", "features", "snapshot_date", TRUE,
+          "quality", "meta", "quality", "event_date", FALSE)
 }
 
-#' Register every view of sql/views.sql on a connection
+#' Register every view on a connection
 #' @param con DBI connection
 #' @param cfg config list
 #' @return invisible character vector of view names
 views_register <- function(con, cfg) {
   views_check_lake(cfg)
-  DBI::dbExecute(con, views_sql(cfg, con))
-  # optional datasets: a view only when their step is in config pipeline.steps and has run
-  optional <- views_optional() |> filter(map_int(pmap(list(layer, dataset, by), \(l, d, b) lake_dates(cfg, l, d, b)), length) > 0)
-  pwalk(optional, \(view, layer, dataset, by) DBI::dbExecute(con, glue_sql(
-    "CREATE OR REPLACE VIEW {`view`} AS SELECT * FROM {lake_scan(cfg, layer, dataset, by, con)}", .con = con)))
-  invisible(c(views_register_names(), optional$view))
+  lake <- views_lake() |> filter(map_int(pmap(list(layer, dataset, by), \(l, d, b) lake_dates(cfg, l, d, b)), length) > 0)
+  pwalk(lake, \(view, layer, dataset, by, ...) view_create(con, view, lake_tbl(con, cfg, layer, dataset, by)))
+
+  tiers <- unlist(cfg$tiers)
+  view_create(con, "calendar", gold_calendar(con, cfg))
+  view_create(con, "tiers", copy_inline(con, tibble(tier_rank = seq_along(tiers), tier = tiers)))   # rank -> name
+  view_create(con, "feature_catalog", tbl(con, sql(glue_sql(
+    "SELECT * FROM read_csv({file.path(cfg$paths$meta, 'feature_catalog.csv')}, header = true)", .con = con))))
+  view_create(con, "runs", tbl(con, sql(str_c("SELECT * FROM ", run_log_source(con, cfg)))))
+  view_create(con, "labels", views_labels(con, cfg))
+  view_create(con, "training_table",   # what was known on S, next to what happened afterwards
+              inner_join(tbl(con, "features"), tbl(con, "labels"), by = c("snapshot_date", "customer_id")))
+  invisible(c(lake$view, "calendar", "tiers", "feature_catalog", "runs", "labels", "training_table"))
 }
 
-#' Lake datasets that get a view only when they exist (their step is optional)
-#' @return tibble(view, layer, dataset, by)
-views_optional <- function() {
-  tribble(~view, ~layer, ~dataset, ~by,
-          "quality", "meta", "quality", "event_date")
+#' Create or replace a view from a lazy table
+#' @param con DBI connection; @param name view name; @param lazy dbplyr lazy table
+#' @return invisible name
+view_create <- function(con, name, lazy) {
+  DBI::dbExecute(con, glue_sql("CREATE OR REPLACE VIEW {`name`} AS {DBI::SQL(dbplyr::sql_render(lazy))}", .con = con))
+  invisible(name)
+}
+
+#' The labels: what happened after each snapshot date, for every horizon h in labels.horizons_days
+#'
+#' A label is "observed" only when the whole window (S, S + h] has been loaded. Until then it is
+#' NULL, never 0, because "has not come back yet" is not "churned" (right-censoring).
+#' @param con DBI connection with the features and customer_day views; @param cfg config list
+#' @return lazy table: snapshot_date, customer_id, then label_{h}d_observed, churned_{h}d,
+#'   revenue_next_{h}d per horizon
+views_labels <- function(con, cfg) {
+  horizons <- as.integer(unlist(cfg$labels$horizons_days))
+  labels <- horizons |>
+    map(\(h) {
+      seen <- rlang::expr(snapshot_date + !!h <= last_day)   # the whole window is loaded
+      in_window <- rlang::expr(activity_date <= snapshot_date + !!h)
+      list(
+        rlang::expr(as.integer(!!seen)),
+        rlang::expr(if_else(!!seen, as.integer(sum(if_else(is_active == 1 & !!in_window, 1L, 0L, missing = 0L), na.rm = TRUE) == 0L), NA)),
+        rlang::expr(if_else(!!seen, coalesce(sum(if_else(!!in_window, revenue, NA), na.rm = TRUE), 0L), NA))) |>
+        set_names(str_c(c("label_", "churned_", "revenue_next_"), h, c("d_observed", "d", "d")))
+    }) |>
+    list_flatten()
+
+  last_loaded <- tbl(con, "customer_day") |> summarise(last_day = max(activity_date, na.rm = TRUE))   # nothing after it is known
+  future_days <- tbl(con, "customer_day") |> select(customer_id, activity_date, is_active, revenue)
+  tbl(con, "features") |>
+    select(snapshot_date, customer_id) |>
+    mutate(window_end = snapshot_date + !!max(horizons)) |>
+    # each customer's days after S, up to the longest horizon (none: the customer left)
+    left_join(future_days, by = join_by(customer_id, snapshot_date < activity_date, window_end >= activity_date)) |>
+    cross_join(last_loaded) |>
+    group_by(snapshot_date, customer_id, last_day) |>
+    summarise(!!!labels, .groups = "drop") |>
+    select(-last_day)
 }
 
 #' Rows and columns of every registered view: what the lake holds right now
 #' @param con DBI connection with the views registered
 #' @return tibble(view, rows, columns)
 views_summary <- function(con) {
-  tibble(view = intersect(c(views_register_names(), views_optional()$view), DBI::dbListTables(con))) |>
+  views <- c(views_lake()$view, "calendar", "tiers", "feature_catalog", "runs", "labels", "training_table")
+  tibble(view = intersect(views, DBI::dbListTables(con))) |>
     mutate(rows = map_dbl(view, \(v) tbl(con, v) |> count() |> pull(n)),
            columns = map_int(view, \(v) length(colnames(tbl(con, v)))))
-}
-
-#' The names of the views of sql/views.sql
-#' @return character vector
-views_register_names <- function() {
-  c("events", "customer_day", "features", "calendar", "tiers", "feature_catalog", "runs",
-    "labels", "training_table")
 }

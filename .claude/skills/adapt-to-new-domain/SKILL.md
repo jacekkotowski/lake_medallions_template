@@ -31,7 +31,8 @@ Work from the outside in. Each layer has one contract file, and everything downs
 - Marketing moments go in `config/calendar.csv` (campaign / holiday / season).
 - Features go in `config/features.csv` (skill `add-feature`). Remove the rows that make no sense
   for the domain.
-- Entity rename (customer → subscriber): `customer_id` appears in the contracts and `sql/`. Rename
+- Entity rename (customer → subscriber): `customer_id` appears in the contracts, the simulator SQL
+  and the R stages (`R/20_silver.R`, `R/21_gold.R`, `R/22_views.R`). Rename
   it consistently, then run the tests.
 
 ## 4. Verify

@@ -4,8 +4,8 @@ title: "21–22 · Gold: aggregation 2 — the behavioural layer, and the views"
 
 | step | code | run it alone |
 |---|---|---|
-| 21 gold | `R/21_gold.R`, `R/21_features_spec.R`, `sql/gold_features.sql`, `config/features.csv` | `Rscript scripts/21_gold.R [from [to]]` |
-| 22 views | `R/22_views.R`, `sql/views.sql` (labels, `training_table`) | `Rscript scripts/22_views.R` |
+| 21 gold | `R/21_gold.R`, `R/21_features_spec.R`, `config/features.csv` | `Rscript scripts/21_gold.R [from [to]]` |
+| 22 views | `R/22_views.R` (labels, `training_table`) | `Rscript scripts/22_views.R` |
 
 ```{r}
 #| include: false
@@ -13,18 +13,27 @@ source("_common.R")
 fx <- fixture_lake()
 demo <- demo_lake()
 S <- as.Date("2025-01-19")
-gold_q <- gold_sql(fx$con, fx$cfg, spec, S)
+gold_prepare(fx$con, fx$cfg, snapshot_dates(fx$cfg, fx$cfg$period$start, fx$cfg$period$end))
 ```
 
 Gold answers one question for every customer on every snapshot date **S**: *what did this customer's
 behaviour look like, as far as anyone could know on S?* The result is one row per customer × S with
 `r nrow(spec)` features in `r length(cfg$features$groups)` groups. It is built from silver
-`customer_day` by the second aggregation:
+`customer_day` by the second aggregation, a chain of dplyr stages in `R/21_gold.R`:
 
-```sql
-FROM snapshots s
-JOIN daily d ON d.activity_date <= s.snapshot_date      -- THE leakage guard: nothing after S
-GROUP BY s.snapshot_date, d.customer_id
+```r
+silver_days |>
+  gold_daily() |>                    # 1. change events (lag) and a running counter
+  gold_aggregate(snapshots, spec) |> # 2. one summary per feature, over the days up to S
+  left_join(moments) |>              #    + calendar features, the same for everyone on S
+  gold_population(cfg) |>            # 3. who gets a row on S
+  gold_derive(spec)                  # 4. features computed from features
+```
+
+and inside `gold_aggregate()`, the one line that matters most:
+
+```r
+inner_join(snapshots, daily, by = join_by(snapshot_date >= activity_date))   # THE leakage guard
 ```
 
 Three rules make it trustworthy:
@@ -33,8 +42,9 @@ Three rules make it trustworthy:
    `test-features.R` proves it: adding later days leaves the features at S identical.
 2. **A clear population.** A customer gets a row on S once they have been active at least once, and
    while their last activity is within `snapshots.max_days_inactive` days of S.
-3. **One aggregate per feature.** Every feature is one SQL expression compiled from a row of
-   `config/features.csv`. There is no hand-written code per feature.
+3. **One expression per feature.** Every feature is one dplyr expression compiled from a row of
+   `config/features.csv`. There is no hand-written code per feature, and dbplyr turns them all
+   into one query that DuckDB runs.
 
 Snapshots fall at the end of each `snapshots.cadence` period: Sundays by default. A snapshot is a
 pure function of silver up to its date, so building it twice, or later, gives the same rows. That
@@ -49,19 +59,23 @@ read_csv(cfg$features$spec_file, col_types = cols(.default = "c"), na = "") |>
 ```
 
 * `{w}` in a name expands over `windows`: `revenue_{w}d` with `7;30;90` gives three features.
-* `where` is the event filter, written in SQL on silver columns.
-* `expression` is only for derived features.
+* `where` is the event filter, written in **dplyr** on silver columns: `is_active == 1`,
+  `n_purchases > 0`, `moment_type %in% c('holiday', 'season')`.
+* `expression` is only for derived features, also dplyr: `revenue_90d / na_if(purchases_90d, 0)`,
+  `case_when(...)`.
 * Validation rejects unknown families, groups and columns, and windows where they make no sense.
-  A broken `where` or `expression` is reported with the feature's name.
+  It reads every `where` and `expression` as R code and names the feature when the code does not
+  parse, uses an SQL `=` instead of `==`, or uses a name that does not exist at that point.
 
 ## The families: how a feature is computed
 
 ```{r}
-tibble(family = names(family_templates), kind = family_kind[names(family_templates)],
-       sql = family_templates) |> knitr::kable()
+feature_families() |> select(family, kind, meaning, template) |> knitr::kable()
 ```
 
-`{condition}` is the window (`activity_date > S - w`) and/or the `where` filter. Four kinds:
+In a template, `only(x)` is `x` on the days matching the condition and `NULL` on the others, so
+the aggregate ignores them; the condition is the window (`activity_date > snapshot_date - w`)
+and/or the `where` filter. Four kinds:
 
 * **windowed aggregates** count or sum over the last `w` days, or the whole history;
 * **counters since an event** measure time from a day matching `where` (NULL = never happened);
@@ -71,14 +85,15 @@ tibble(family = names(family_templates), kind = family_kind[names(family_templat
 ## Before aggregating: change events from state
 
 Silver records the tier a customer *has* each day. "Days since the last upgrade" needs the day the
-tier *changed*. The `daily` step derives that with `LAG`, which looks at the customer's previous
-day and therefore only ever looks back. It also keeps a running count of active days, which
-`count_since_last` uses.
+tier *changed*. `gold_daily()` derives that with `lag()`, which looks at the customer's previous
+day and therefore only ever looks back. It also keeps a running count of active days
+(`cumsum()`), which `count_since_last` uses. Run on its own:
 
 ```{r}
-DBI::dbGetQuery(fx$con, sql_preview(gold_q, "daily")) |>
-  as_tibble() |>
+tbl(fx$con, "gold_silver") |>
+  gold_daily() |>
   filter(customer_id %in% c(101, 102)) |>
+  collect() |>
   select(customer_id, activity_date, is_active, tier_rank_eod, tier_changed, tier_up, tier_down, active_days_so_far) |>
   arrange(customer_id, activity_date) |>
   knitr::kable()
@@ -126,12 +141,21 @@ Some things worth checking against the fixture:
 
 ## What the engine compiled
 
-`gold_build()` writes the assembled query to `data/_meta/features_compiled.sql` and the expanded
-catalog to `data/_meta/feature_catalog.csv` (also the `feature_catalog` view). These are the lines
-for one group:
+`gold_build()` writes the expanded catalog, with each feature's compiled dplyr `code`, to
+`data/_meta/feature_catalog.csv` (also the `feature_catalog` view), and the SQL dbplyr generated
+from all of them to `data/_meta/features_compiled.sql`. These are the lines for one group:
 
 ```{r}
-tbl(fx$con, "feature_catalog") |> filter(group == "marketing") |> select(name, sql) |> knitr::kable()
+tbl(fx$con, "feature_catalog") |> filter(group == "marketing") |> select(name, code) |> knitr::kable()
+```
+
+and the same features in the SQL that DuckDB ran:
+
+```{r}
+#| class-output: sql
+read_lines(file.path(fx$cfg$paths$meta, "features_compiled.sql")) |>
+  str_subset("AS (days_since_last_contact|contacts_lifetime|response_rate_lifetime)") |>
+  str_trim() |> cat(sep = "\n")
 ```
 
 ## Labels

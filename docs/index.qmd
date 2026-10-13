@@ -15,7 +15,9 @@ A small, complete template for one of the most common jobs in customer analytics
 row per customer per date**. Each row describes the customer's *behaviour up to that date* and,
 for training models, *what happened afterwards*.
 
-It is plain R + DuckDB + Parquet files: no server, no cloud. Every query is a SQL file you can read.
+It is plain R + DuckDB + Parquet files: no server, no cloud. Every step is tidyverse code (dplyr
+pipelines that dbplyr turns into SQL for DuckDB), its business rules sit in config as dplyr
+expressions, and the SQL each step ran is saved next to the lake for reading.
 The example business is deliberately neutral: customers who visit, buy, get contacted by marketing
 and move between tiers. The same shape fits subscriptions, retail, gaming, telecoms, health
 services and B2B usage.
@@ -101,7 +103,7 @@ tbl(demo$con, "training_table") |>
 | see the shape and meaning of every column | `config/contracts/*.yml` |
 | change what an event means for the day (counts, money, flags) | `config: silver` ([Silver](20_silver.qmd)) |
 | read the SQL each step ran | `data/_meta/silver_compiled.sql`, `data/_meta/features_compiled.sql` |
-| read exactly what the feature engine compiled | `data/_meta/features_compiled.sql` |
+| read what each feature compiled to | `data/_meta/feature_catalog.csv` (also the `feature_catalog` view) |
 | see what ran and how long it took | `data/_meta/runs.csv` (also the `runs` view) |
 | adapt it to your business | [Adapt & grow](90_adapt.qmd) |
 

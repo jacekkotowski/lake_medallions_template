@@ -24,9 +24,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 | marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
 | dataset shapes + column meanings (hard checks: a violation stops the run) | `config/contracts/*.yml` |
 | data-quality checks per day (soft: they warn) | `config: quality.checks` (step 12, view `quality`) |
-| non-trivial SQL | `sql/*.sql`, named CTEs |
-| the semantic layer (views used by everything downstream) | `sql/views.sql` |
-| compiled feature SQL + expanded catalog (generated) | `data/_meta/features_compiled.sql`, `data/_meta/feature_catalog.csv` |
+| the one SQL file left: the simulator (rule 7) | `sql/simulator_events.sql` |
+| the semantic layer (views used by everything downstream) | `R/22_views.R` (labels, `training_table`) |
+| the SQL each step ran (generated) + the expanded feature catalog | `data/_meta/silver_compiled.sql`, `features_compiled.sql`, `feature_catalog.csv` |
 | run log | `data/_meta/runs.csv` |
 | package versions (renv) | `renv.lock`, restored by `scripts/00_install.R` |
 | archived: Shaper in Docker (self-contained, not loaded by `R/setup.R`) | `archive/shaper/` (its `README.md`) |
@@ -36,12 +36,14 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
    `|>`. Avoid base `lapply`/`sapply`/`data.frame`/`read.csv`. Query the lake from R with dplyr +
    dbplyr (`tbl(con, "customer_day")`), and use `show_query()` to see the SQL. Layer
    transformations are dbplyr pipelines of small named stages, with their business rules in
-   config as dplyr strings (silver: `config: silver`; quality: `quality.checks`). Gold features and
-   views are still `.sql` until the cleanup's phase 5; the simulator stays SQL (rule 7). Each
-   run writes the SQL dbplyr generated to `data/_meta/*_compiled.sql`.
-   dbplyr traps met so far: `n_distinct()` needs `na.rm = TRUE` (else DuckDB counts `row(NULL)`);
+   config as dplyr strings (silver: `config: silver`; quality: `quality.checks`; gold:
+   `config/features.csv`). Only the simulator stays SQL (rule 7). Each run writes the SQL dbplyr
+   generated to `data/_meta/*_compiled.sql`. A step hands its dates to the query through a temp
+   view or table, so `sql_once()` renders each query once per session.
+   dbplyr traps met so far: **every aggregate gets `na.rm = TRUE`** (SQL skips NULLs anyway; without
+   it dbplyr's warning check made rendering ~30x slower, and `n_distinct()` counted `row(NULL)`);
    wrap `sql_render()` in `DBI::SQL()` before `glue_sql()`; read config lists with `[["x"]]`, not
-   `$x` (partial matching).
+   `$x` (partial matching); a dbplyr inequality join prints as `LHS.x >= RHS.y`.
 1. Load with `source("R/setup.R")` from the project root. The pipeline's `library()` calls live
    there only. `docs/_common.R` and `dashboards/dashboard.qmd` load their own extras on top.
 2. Never hard-code a path, date, threshold or column list in `R/` or `sql/`. It belongs in config.
@@ -50,7 +52,7 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
    outputs · called by. Every function
    has a roxygen `@param` / `@return`. Keep files under ~200 lines (the simulator SQL is the
    exception).
-4. SQL: one CTE per responsibility. Comment every use of `QUALIFY`, `FILTER (WHERE)`, `TRY_CAST`,
+4. SQL (the simulator, and SQL fragments in R): one CTE per responsibility. Comment every use of `QUALIFY`, `FILTER (WHERE)`, `TRY_CAST`,
    `LAG/LEAD`, `arg_max`, and hive partitioning. Pass values with `glue::glue_sql()`; never paste
    user values into SQL.
 5. Writes to the lake go through `R/00_lake.R` only (DuckDB `COPY … PARTITION_BY`). One folder per
@@ -86,8 +88,8 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 - `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
   features, SQL or config. One step alone: `Rscript scripts/20_silver.R [from [to]]`, and
   `Rscript scripts/22_views.R` prints what the lake holds.
-- After changing `config/features.csv`, read `data/_meta/features_compiled.sql` to see exactly what
-  runs.
+- After changing `config/features.csv`, read `data/_meta/feature_catalog.csv` (each feature's
+  compiled dplyr code) and `data/_meta/features_compiled.sql` (the SQL that runs).
 - `Rscript scripts/40_dashboard.R`: done only when every check prints PASS. Dashboard rules
   and gotchas are in `dashboards/CLAUDE.md`.
 - `quarto render docs/`: the teaching site. `freeze: auto` re-runs only pages whose own source

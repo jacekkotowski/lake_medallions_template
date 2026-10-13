@@ -127,8 +127,31 @@ test_that("the compiled query and the expanded catalog are written for reading",
   catalog <- read_csv(file.path(cfg$paths$meta, "feature_catalog.csv"), show_col_types = FALSE)
   expect_equal(catalog$name, spec$name)
   expect_setequal(unique(catalog$group), names(cfg$features$groups))
+  expect_equal(catalog$code[catalog$name == "revenue_30d"],
+               "coalesce(sum(if_else(activity_date > snapshot_date - 30L, revenue, NA), na.rm = TRUE), 0L)")
   compiled <- read_file(file.path(cfg$paths$meta, "features_compiled.sql"))
-  expect_match(compiled, "coalesce(sum(revenue) FILTER (WHERE activity_date > s.snapshot_date - 30), 0)", fixed = TRUE)
+  expect_match(compiled, "snapshot_date >= RHS.activity_date", fixed = TRUE)   # the leakage guard, in SQL
+  expect_match(compiled, "AS revenue_30d", fixed = TRUE)
+})
+
+test_that("validation reads where and expression as dplyr code and names unknown names", {
+  bad <- tribble(
+    ~name, ~group, ~family, ~column, ~windows, ~where, ~expression, ~description,
+    "a", "recency", "days_since_last", NA, NA, "is_active = 1", NA, "SQL equals",
+    "b", "recency", "days_since_last", NA, NA, "n_logins > 0", NA, "unknown silver column",
+    "c", "trend", "derived", NA, NA, NA, "a / na_if(nope, 0)", "unknown feature",
+    "d", "trend", "derived", NA, NA, NA, "case_when(a > 1 ~ 'x'", "not R",
+    "e", "moments", "moment_active", NA, NA, "moment_kind == 'campaign'", NA, "unknown calendar column")
+  path <- withr::local_tempfile(fileext = ".csv")
+  write_csv(bad, path, na = "")
+  cfg2 <- cfg; cfg2$features$spec_file <- path
+  err <- expect_error(spec_load(cfg2), class = "spec_error")
+  expect_length(err$problems, 5)
+  expect_match(err$problems[1], "^a: .* uses `=`")
+  expect_match(err$problems[2], "^b: unknown name n_logins")
+  expect_match(err$problems[3], "^c: unknown name nope")
+  expect_match(err$problems[4], "^d: cannot read")
+  expect_match(err$problems[5], "^e: unknown name moment_kind")
 })
 
 test_that("spec validation reports every problem at once", {
@@ -155,12 +178,12 @@ test_that("spec validation reports every problem at once", {
   expect_length(err$problems, 6)
 })
 
-test_that("an SQL error inside a feature's where or expression names that feature", {
+test_that("a feature whose compiled code does not bind is named (the safety net behind validation)", {
   cfg <- fixture_cfg(); con <- test_con(cfg)
   bronze_ingest(con, cfg, cfg$period$start, cfg$period$end)
   silver_build(con, cfg, cfg$period$start, cfg$period$end)
   broken <- spec |>
-    mutate(sql = if_else(name == "revenue_trend_30_90", "revenue_30d / no_such_feature", sql))
+    mutate(code = if_else(name == "revenue_trend_30_90", "revenue_30d / no_such_feature", code))
   err <- expect_error(gold_build(con, cfg, broken, as.Date("2025-01-19")), class = "spec_error")
   expect_match(err$problems, "^revenue_trend_30_90: ")
 })
