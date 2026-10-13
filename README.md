@@ -44,10 +44,11 @@ Data science (steps 3x) trains on `training_table` and writes back to the lake:
 ```bash
 Rscript scripts/31_segments.R        # k-means behaviour segments, assigned to every snapshot
 Rscript scripts/32_churn.R           # calibrated churn model (glmnet, random forest to compare)
+Rscript scripts/33_revenue.R         # next-30-day revenue (glmnet vs forest vs "same as last month")
 Rscript scripts/34_scores.R          # score every snapshot (p_churn, contact, reasons) + monitoring
 ```
 
-Once a model is trained, its pipeline step (`segments`, `scores`) runs in every daily run too.
+Once a model is trained, its pipeline step (`segments`, `revenue`, `scores`) runs in every daily run too.
 
 ```r
 source("R/setup.R")

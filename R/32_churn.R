@@ -44,30 +44,13 @@ churn_frame <- function(con, cfg) {
 #' The predictors: every gold feature except models.churn.exclude
 #' @param cfg config list
 #' @return character vector
-churn_predictors <- function(cfg) setdiff(spec$name, unlist(cfg$models$churn$exclude))
+churn_predictors <- function(cfg) model_predictors(cfg$models$churn)
 
-#' The preprocessing recipe, learned on the training rows and applied unchanged to any new rows
-#'
-#' The steps keep a reference to this function's environment, which is saved with the model; so
-#' only a zero-row template of the data may live here (else the model file carries the data).
+#' The churn recipe (`model_recipe()`): outcome `target`, long tails from models.churn.log
 #' @param train training rows (only their columns are used); @param cfg config list
 #' @return unprepared recipe
 churn_recipe <- function(train, cfg) {
-  template <- train[0, ]
-  rm(train)
-  recipe(template) |>
-    update_role(all_of(churn_predictors(cfg)), new_role = "predictor") |>
-    update_role(target, new_role = "outcome") |>
-    update_role_requirements("NA", bake = FALSE) |>     # new rows to score carry only the features
-    step_indicate_na(all_numeric_predictors()) |>      # "never happened" (NA) gets its own 0/1 column
-    step_impute_median(all_numeric_predictors()) |>    # ... and the value itself a neutral filler
-    # long tails: log(1 + x). The names go in as symbols: tune re-reads step arguments outside a
-    # selection context, where all_of() is deprecated. Before step_zv: in a small CV fold a named
-    # column can be constant, and step_zv would have dropped it
-    step_log(!!!rlang::syms(unlist(cfg$models$churn$log)), offset = 1) |>
-    step_zv(all_predictors()) |>                       # drop columns without variation (most NA flags)
-    step_normalize(all_numeric_predictors()) |>        # coefficients per standard deviation
-    step_dummy(all_nominal_predictors())               # categories vs their first level
+  model_recipe(train[0, ], churn_predictors(cfg), "target", unlist(cfg$models$churn$log))
 }
 
 #' Train, calibrate, evaluate and save the churn model
@@ -84,15 +67,8 @@ churn_train <- function(con, cfg) {
 
   wf <- workflow(churn_recipe(train, cfg), logistic_reg(penalty = tune(), mixture = tune()) |> set_engine("glmnet")) |>
     add_case_weights(case_wt)
-  # grouped folds: all snapshots of an entity in the same fold, or CV would test on a customer's
-  # Tuesday after training on their Monday and look better than it is
-  folds <- group_vfold_cv(train, group = !!rlang::sym(cfg$entity), v = c$tuning$folds)
-  grid <- tidyr::crossing(penalty = 10^seq(c$tuning$penalty_log10[[1]], c$tuning$penalty_log10[[2]], length.out = c$tuning$n_penalty),
-                          mixture = unlist(c$tuning$mixture))
-  tuned <- tune_grid(wf, folds, grid = grid, metrics = metric_set(roc_auc, mn_log_loss))
-  # the one-standard-error rule: the sparsest model (largest penalty) whose AUC is within one
-  # standard error of the best; usually far fewer features at no real cost
-  best <- select_by_one_std_err(tuned, metric = "roc_auc", desc(penalty), desc(mixture))
+  tuned <- model_tune_glmnet(wf, train, cfg, c$tuning, metric_set(roc_auc, mn_log_loss), "roc_auc")
+  best <- tuned$best
   fit <- finalize_workflow(wf, best) |> fit(train)
 
   scored <- frame |>
@@ -105,7 +81,7 @@ churn_train <- function(con, cfg) {
   bundle <- list(
     fit = fit, platt = platt, best = best, windows = attr(frame, "windows"),
     predictors = churn_predictors(cfg), label = c$label, train_rate = mean(train$y),
-    tuning = collect_metrics(tuned),
+    tuning = tuned$tuning,
     metrics = scored |> summarise(prob_metrics(p, y), .by = set),
     forest = forest,
     scored = select(scored, snapshot_date, all_of(cfg$entity), set, y, p_raw, p, value),

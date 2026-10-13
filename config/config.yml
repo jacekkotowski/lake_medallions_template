@@ -15,7 +15,7 @@ period:
                            # simulator, docs and dashboards are reproducible.
 
 pipeline:                  # the steps run_rebuild / run_daily run, in this order. Each name is a
-  steps: [bronze, quality, silver, gold, segments, scores]   # function step_<name>() in a numbered R/ file
+  steps: [bronze, quality, silver, gold, segments, revenue, scores]   # function step_<name>() in a numbered R/ file
                                                      # (R/00_pipeline.R); a model step is skipped
                                                      # until its model is trained (scripts/3x_*.R)
 

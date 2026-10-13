@@ -59,7 +59,7 @@ models:                    # steps 3x: data science on training_table (R/3x_*.R)
     label: churned_30d     # a label view column (1 = no active day in the 30 days after S)
     horizon_days: 30       # the label's window: the gaps between the split windows
     exclude: []            # gold features the model may not use (all others are predictors)
-    log: [revenue_7d, revenue_30d, revenue_90d, revenue_lifetime, max_daily_revenue_90d,
+    log: &long_tails [revenue_7d, revenue_30d, revenue_90d, revenue_lifetime, max_daily_revenue_90d,
           avg_basket_90d, refunds_90d, events_30d, events_90d, purchases_90d, contacts_lifetime,
           responses_lifetime, tenure_days, active_days_lifetime, days_since_last_active]
     case_weights:          # missing a high-tier churner costs more: weight rows by tier rank
@@ -78,6 +78,14 @@ models:                    # steps 3x: data science on training_table (R/3x_*.R)
       value: "revenue_lifetime / (tenure_days + 1) * 90"   # at stake: the next 90 days at the
                            # entity's lifetime pace (a dplyr expression on gold features; recent
                            # revenue would undervalue churners, who have usually stopped buying)
+  revenue:                 # step 33: how much will they spend? (supervised, regression)
+    label: revenue_next_30d   # a numeric label view column (revenue in the 30 days after S)
+    horizon_days: 30
+    baseline: revenue_30d  # the naive forecast to beat: the next 30 days repeat the last 30
+    exclude: []
+    log: *long_tails       # the same long-tailed features as models.churn.log
+    tuning: {folds: 5, penalty_log10: [-4, -1], n_penalty: 15, mixture: [0.5, 1]}
+    forest: {trees: 300, min_n: 20}    # ranger random forest, the comparison model (not saved)
   scores:                  # step 34: the churn model applied to every snapshot, and monitored
     reasons: 3             # top features raising each score (columns reason_1.. in contracts/scores.yml)
     drift:                 # population stability index vs the training window, per snapshot

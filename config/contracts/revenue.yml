@@ -1,0 +1,10 @@
+# Revenue: step 33 — each entity on each snapshot date, with the revenue the trained regression
+# (data/models/revenue.rds) expects in the label window (models.revenue.label).
+dataset: revenue
+layer: gold
+grain: one row per entity per snapshot date
+key: [customer_id, snapshot_date]
+columns:
+  snapshot_date:     {type: DATE,    nullable: false, description: "The snapshot (partition: one folder per date)"}
+  customer_id:       {type: BIGINT,  nullable: false, description: "The entity (config/domain.yml entity)"}
+  predicted_revenue: {type: DOUBLE,  nullable: false, min: 0, description: "Expected revenue in the label window after the snapshot (models.revenue.label), in money"}

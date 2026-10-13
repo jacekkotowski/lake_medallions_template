@@ -37,6 +37,7 @@ views_lake <- function() {
           "features", "gold", "features", "snapshot_date", TRUE,
           "quality", "meta", "quality", "event_date", FALSE,
           "segments", "gold", "segments", "snapshot_date", FALSE,
+          "revenue", "gold", "revenue", "snapshot_date", FALSE,
           "scores", "gold", "scores", "snapshot_date", FALSE)
 }
 

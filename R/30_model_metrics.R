@@ -115,3 +115,19 @@ psi_table <- function(reference, current, bins = 10) {
 #' @param reference,current vectors; @param bins quantile bins
 #' @return numeric
 psi_value <- function(reference, current, bins = 10) sum(psi_table(reference, current, bins)$psi)
+
+#' Regression quality in one row, on the original scale (money, not log money)
+#' @param pred predictions; @param actual outcomes
+#' @param top share of rows ranked highest by pred, for the capture rate
+#' @return tibble: n, mean_actual, mean_pred, rmse, mae, rsq (1 - SSE / SST: > 0 beats the mean),
+#'   bias (total predicted / total actual - 1), spearman, capture (share of the total actual value
+#'   held by the top share of rows by prediction)
+reg_metrics <- function(pred, actual, top = 0.1) {
+  ranked <- actual[order(pred, decreasing = TRUE)]
+  tibble(n = length(actual), mean_actual = mean(actual), mean_pred = mean(pred),
+         rmse = sqrt(mean((pred - actual)^2)), mae = mean(abs(pred - actual)),
+         rsq = 1 - sum((pred - actual)^2) / sum((actual - mean(actual))^2),
+         bias = sum(pred) / sum(actual) - 1,
+         spearman = stats::cor(pred, actual, method = "spearman"),
+         capture = sum(head(ranked, ceiling(top * length(ranked)))) / sum(actual))
+}

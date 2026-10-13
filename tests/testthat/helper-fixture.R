@@ -27,6 +27,8 @@ model_cfg <- function(env = parent.frame()) {
   c$models$churn$tuning <- list(folds = 3, penalty_log10 = list(-2, -1), n_penalty = 3, mixture = list(1))
   c$models$churn$forest <- list(trees = 50, min_n = 10)
   c$models$churn$bootstrap_reps <- 3
+  c$models$revenue$tuning <- c$models$churn$tuning
+  c$models$revenue$forest <- c$models$churn$forest
   c
 }
 

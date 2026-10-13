@@ -1,0 +1,124 @@
+---
+title: "33 · Revenue: how much will they spend? (regression)"
+---
+
+| step | code | run it |
+|---|---|---|
+| 33 revenue | `R/33_revenue.R`, recipe and tuning shared with step 32 in `R/30_model_base.R`, settings in `models.revenue` of `config/domain.yml` | `Rscript scripts/33_revenue.R` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+models_attach()
+bundle <- revenue_train(demo$con, demo$cfg)
+r <- demo$cfg$models$revenue
+holdout <- filter(bundle$metrics, set == "holdout")
+pal_model <- c(glmnet = "#2a78d6", forest = "#1baf7a", baseline = "#9a9a9a")
+```
+
+The question: **how much will each customer spend in the next `r r$horizon_days` days?** The
+label is `r r$label` from `training_table`; the predictors are every gold feature. Churn (step 32)
+says *who* may leave; this says *how much* is at stake. Together they turn a contact list into a
+value ranking.
+
+The machinery is step 32's: the same leakage-safe split (train → gap → calibration → gap →
+holdout), the same recipe, CV grouped by customer and the one-standard-error rule. Three things
+differ:
+
+| | churn (32) | revenue (33) |
+|---|---|---|
+| outcome | 0/1 → logistic regression | money → linear regression on **log(1 + revenue)** |
+| calibration window | Platt scaling of the probabilities | a **smearing factor** for the back-transform |
+| to beat | a random forest | a random forest **and the naive forecast**: next `r r$horizon_days` days = `r r$baseline` |
+
+## 1. Why the log, and why the smearing factor
+
+Revenue is long-tailed: many customers spend nothing in a month, and a few spend a lot. A linear model
+on raw money would be pulled around by the few big spenders. On `log(1 + revenue)` it fits the
+typical customer. But `expm1()` of a mean log is a *median-like* value, below the mean of a
+long tail, so totals come out too low. The smearing factor (Duan's) rescales the back-transformed
+predictions so their total matches the calibration window, a window the model has not seen:
+
+```{r}
+tibble(model = "glmnet", smearing = bundle$smearing) |> knitr::kable(digits = 2)
+```
+
+## 2. Does it beat "next month = last month"?
+
+The naive forecast costs nothing and is often hard to beat. All three models on the holdout:
+
+```{r}
+holdout |>
+  select(model, n, mean_actual, mean_pred, rmse, mae, rsq, bias, spearman, capture) |>
+  knitr::kable(digits = 3)
+```
+
+- **rmse / mae**: typical error in money (rmse punishes big misses).
+- **rsq**: 1 − SSE / SST; above 0 beats predicting the average for everyone.
+- **bias**: total predicted / total actual − 1; is the month's revenue right overall?
+- **spearman**: does it rank customers by spend?
+- **capture**: the share of next month's revenue held by the top 10% of predictions.
+
+```{r}
+#| include: false
+m <- \(model, metric) holdout[[metric]][holdout$model == model]
+best <- holdout$model[which.max(holdout$rsq)]
+```
+
+On this page's lake (500 customers) the best R² is the **`r best`**'s
+(`r round(max(holdout$rsq), 2)`; glmnet `r round(m("glmnet", "rsq"), 2)`, baseline
+`r round(m("baseline", "rsq"), 2)`). On the full demo lake (2 000 customers, the README's
+numbers) glmnet wins with 0.50 against the forest's 0.44 and the baseline's 0.32. Either way the
+models clearly beat the naive forecast. The forest gets its own smearing factor too, but its
+holdout total misses by more (bias `r scales::percent(m("forest", "bias"), 1)`): it averages
+leaves on the log scale, which flattens the tail. glmnet is the model that is saved and applied:
+it is small, stable and explainable like the churn model. The forest only competes.
+
+## 3. Predicted against actual
+
+```{r}
+#| fig-height: 4
+bundle$holdout |>
+  pivot_longer(c(glmnet, baseline), names_to = "model", values_to = "pred") |>
+  ggplot(aes(pred + 1, actual + 1, colour = model)) +
+  geom_abline(linetype = 2) +
+  geom_point(alpha = 0.15, size = 0.8) +
+  scale_x_log10(labels = scales::comma) + scale_y_log10(labels = scales::comma) +
+  scale_colour_manual(values = pal_model) +
+  facet_wrap(~model) +
+  guides(colour = "none") +
+  labs(x = "predicted + 1", y = "actual + 1", subtitle = "Holdout rows, log scales; on the dashed line the forecast is exact")
+```
+
+The baseline's column of points at 0 is everyone who spent nothing last month. Many of them
+spend next month, and the model sees it from their longer history.
+
+## 4. What drives spend?
+
+```{r}
+#| fig-height: 5
+bundle$coefficients |>
+  filter(term != "(Intercept)", beta != 0) |>
+  slice_max(abs(beta), n = 15) |>
+  ggplot(aes(expm1(beta), reorder(term, beta), fill = beta > 0)) +
+  geom_col(show.legend = FALSE) +
+  scale_fill_manual(values = c(`TRUE` = "#1baf7a", `FALSE` = "#e34948")) +
+  scale_x_continuous(labels = scales::percent) +
+  labs(x = "change in (1 + revenue) per standard deviation (or vs the reference level)", y = NULL)
+```
+
+## 5. Applied to every snapshot
+
+`scripts/33_revenue.R` trains the model and runs the pipeline step `revenue`, which writes
+`gold/revenue` (one `predicted_revenue` per customer and snapshot, contract `revenue.yml`).
+From then on every daily run predicts the new snapshot. The view `revenue` sits next to
+`scores`. A value-weighted contact list is one join:
+
+```r
+tbl(con, "scores") |>
+  inner_join(tbl(con, "revenue"), by = c("snapshot_date", "customer_id")) |>
+  filter(snapshot_date == max(snapshot_date)) |>
+  mutate(at_risk = p_churn * predicted_revenue) |>
+  arrange(desc(at_risk))
+```

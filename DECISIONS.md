@@ -557,3 +557,26 @@ and easy to learn.
   customers yet) and "watch" from autumn as tenure drifts; observed AUC per snapshot 0.93–0.97.
 * **Docs:** `docs/34_scores.qmd` (a customer's reasons, reason counts, drift and calibration charts,
   what to do when). Tests in `test-churn.R` (shares its trained lake). 194 expectations pass.
+
+## 2026-10-13 — Cleanup phase 6d: the revenue regression (step 33)
+* **New (RD_churn had no regression):** `revenue_next_30d` from `training_table`, every gold feature
+  as predictor; glmnet linear regression on `log(1 + revenue)`, same split, recipe and grouped-CV
+  one-SE tuning as churn. Both now come from `R/30_model_base.R` (`model_recipe()`,
+  `model_predictors()`, `model_tune_glmnet()`); the retrained churn model is identical
+  (holdout AUC 0.974, 28 coefficients, threshold 0.84).
+* **Back to money with a smearing factor** fitted on the calibration window (total actual / total
+  `expm1(pred)`): a log model predicts a median-like value, far below the mean of a long tail (×2.1
+  on the docs lake). The calibration window has bias 0 by construction (a test checks it).
+* **Two models to beat:** a ranger forest (same recipe, its own smearing; *not saved*: hundreds of
+  trees on every training row, and it only competes) and the naive forecast `revenue_30d`
+  (`models.revenue.baseline`). Metrics per model × window: rmse, mae, R², bias of the total,
+  Spearman, capture of the top 10% (`reg_metrics()`).
+* **Real lake holdout:** glmnet R² 0.50, RMSE 675, bias −3%; forest 0.44 / 714 / −23%; baseline
+  0.32 / 785 / −7%. The 500-customer docs lake ranks the forest first (0.55 vs 0.45), so the page
+  states whichever wins, not a fixed claim.
+* **Pipeline step `revenue`** (before `scores`): writes `gold/revenue` (`predicted_revenue`, contract
+  `revenue.yml`, view `revenue`), skipped until `data/models/revenue.rds` exists (0.2 MB).
+  `p_churn × predicted_revenue` gives value at risk; the step-32 economics still use their config
+  expression (switching them to the forecast is a later choice).
+* **Config:** `models.revenue` in `domain.yml`; its `log` list reuses churn's through a YAML anchor
+  (`&long_tails`).

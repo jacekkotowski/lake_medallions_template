@@ -80,6 +80,55 @@ model_features <- function(con, cfg, snapshots, features) {
     mutate(across(where(is.character), as.factor))
 }
 
+#' The preprocessing recipe of the supervised models, learned on the training rows and applied
+#' unchanged to any new rows
+#'
+#' The steps keep a reference to this function's environment, which is saved with the model; so
+#' only a zero-row template of the data may live here (else the model file carries the data).
+#' @param train training rows (only their columns are used)
+#' @param predictors feature names; @param outcome outcome column; @param log columns to log(1 + x)
+#' @return unprepared recipe
+model_recipe <- function(train, predictors, outcome, log) {
+  template <- train[0, ]
+  rm(train)
+  recipe(template) |>
+    update_role(all_of(predictors), new_role = "predictor") |>
+    update_role(all_of(outcome), new_role = "outcome") |>
+    update_role_requirements("NA", bake = FALSE) |>     # new rows to score carry only the features
+    step_indicate_na(all_numeric_predictors()) |>      # "never happened" (NA) gets its own 0/1 column
+    step_impute_median(all_numeric_predictors()) |>    # ... and the value itself a neutral filler
+    # long tails: log(1 + x). The names go in as symbols: tune re-reads step arguments outside a
+    # selection context, where all_of() is deprecated. Before step_zv: in a small CV fold a named
+    # column can be constant, and step_zv would have dropped it
+    step_log(!!!rlang::syms(log), offset = 1) |>
+    step_zv(all_predictors()) |>                       # drop columns without variation (most NA flags)
+    step_normalize(all_numeric_predictors()) |>        # coefficients per standard deviation
+    step_dummy(all_nominal_predictors())               # categories vs their first level
+}
+
+#' The predictors of a supervised model: every gold feature except its `exclude` list
+#' @param settings the model's config (e.g. cfg$models$churn)
+#' @return character vector
+model_predictors <- function(settings) setdiff(spec$name, unlist(settings$exclude))
+
+#' Grouped CV folds, a penalty x mixture grid, and the one-standard-error choice for glmnet
+#' @param wf workflow with tune() placeholders; @param train training rows; @param cfg config list
+#' @param tuning settings (folds, penalty_log10, n_penalty, mixture)
+#' @param metrics yardstick metric set; @param metric the metric to choose by
+#' @return list(best = chosen parameters, tuning = CV metrics)
+model_tune_glmnet <- function(wf, train, cfg, tuning, metrics, metric) {
+  # grouped folds: all snapshots of an entity in the same fold, or CV would test on a customer's
+  # Tuesday after training on their Monday and look better than it is
+  folds <- group_vfold_cv(train, group = !!rlang::sym(cfg$entity), v = tuning$folds)
+  grid <- tidyr::crossing(penalty = 10^seq(tuning$penalty_log10[[1]], tuning$penalty_log10[[2]], length.out = tuning$n_penalty),
+                          mixture = unlist(tuning$mixture))
+  tuned <- tune_grid(wf, folds, grid = grid, metrics = metrics)
+  # the one-standard-error rule: the sparsest model (largest penalty) within one standard error
+  # of the best; usually far fewer features at no real cost
+  list(best = select_by_one_std_err(tuned, metric = metric, desc(penalty), desc(mixture)),
+       tuning = collect_metrics(tuned))
+}
+
 #' Drop the training data a fitted workflow carries along (prediction does not need it)
 #'
 #' A workflow keeps its baked training rows (the "mold"), the recipe's template data, and the case
