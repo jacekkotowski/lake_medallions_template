@@ -21,7 +21,7 @@ suppressPackageStartupMessages({
   library(cli)
 })
 
-#' Load the configuration
+#' Load the configuration: config/config.yml (the machinery) plus its domain file (what is analysed)
 #'
 #' Paths become absolute with forward slashes (DuckDB SQL accepts them on Windows too) and the
 #' period becomes `Date`; `period$end: null` means "yesterday", the production setting.
@@ -30,6 +30,7 @@ suppressPackageStartupMessages({
 cfg_load <- function(path = here::here("config", "config.yml")) {
   abs_path <- \(p) normalizePath(here::here(p), winslash = "/", mustWork = FALSE)
   cfg <- yaml::read_yaml(path)
+  cfg <- utils::modifyList(cfg, yaml::read_yaml(abs_path(cfg$domain_file)))   # entity, tiers, silver, features
   cfg$paths <- map(cfg$paths, abs_path)
   cfg$calendar_file <- abs_path(cfg$calendar_file)
   cfg$features$spec_file <- abs_path(cfg$features$spec_file)
@@ -50,4 +51,4 @@ here::here("R") |>
 spec <- spec_load(cfg)   # config/features.csv, validated and compiled (R/21_features_spec.R)
 
 cli::cli_alert_success(
-  "{cfg$project} loaded: source = {cfg$source$kind}, period {cfg$period$start} .. {cfg$period$end}, {nrow(spec)} features")
+  "{cfg$project} loaded: entity = {cfg$entity}, source = {cfg$source$kind}, period {cfg$period$start} .. {cfg$period$end}, {nrow(spec)} features")

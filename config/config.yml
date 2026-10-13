@@ -61,55 +61,12 @@ simulator:                 # deterministic: every draw is hash(customer, day, na
     big_spender: {p_active: 0.20, p_weekend: 0.25, extra_events: 4, p_buy: 0.70, basket: 400, p_response: 0.20, start_tier: 3}
     churner:     {p_active: 0.25, p_weekend: 0.25, extra_events: 2, p_buy: 0.40, basket: 50,  p_response: 0.05, start_tier: 1}
 
-tiers: [basic, plus, premium]    # ordered low -> high; tier_rank = position (1 = lowest)
-
-calendar_file: config/calendar.csv   # marketing moments: campaigns, holidays, seasons
-
-silver:                    # step 20: what one customer's events on one day add up to (R/20_silver.R).
-                           # Every condition is a dplyr expression on one event (or, in flags, on
-                           # the day's totals). A new measure = one line here + one in
-                           # config/contracts/customer_day.yml. Column order = the order below.
-  lowercase: [event_type, channel, tier]   # text normalised to trimmed lower case
-  money_events: [purchase, refund]         # events whose amount is money; any other amount, and a
-                                           # negative one, becomes NULL ("unknown"), never 0
-  counts:                  # name: the events it counts
-    n_events:    "event_type != 'campaign_contact'"   # the customer's own actions
-    n_visits:    "event_type == 'visit'"
-    n_purchases: "event_type == 'purchase'"           # also when the amount was unusable
-    n_support:   "event_type == 'support'"
-    n_contacts:  "event_type == 'campaign_contact'"   # ours, not theirs
-    n_responses: "event_type == 'campaign_response'"
-  sums:                    # name: a column added up over some events (0 when none)
-    revenue:       {column: amount, where: "event_type == 'purchase'"}
-    refund_amount: {column: amount, where: "event_type == 'refund'"}
-  distinct:                # name: distinct values of a column over some events
-    n_channels:    {column: channel, where: "event_type != 'campaign_contact'"}
-  last:                    # name: a column's value on the day's last event (state at end of day)
-    tier_eod: tier
-  ranks:                   # name: position of a `last` value in config tiers (1 = lowest)
-    tier_rank_eod: tier_eod
-  flags:                   # name: 1 when the day's totals meet the condition, else 0
-    is_active:             "n_events > 0"
-    is_high_intensity_day: "n_events >= 4"
-    is_big_spend_day:      "revenue >= 250"
-    is_weekend:            "isodow(activity_date) >= 6"   # DuckDB's ISO weekday: 6 = Sat, 7 = Sun
+domain_file: config/domain.yml   # what is analysed: entity, tiers, what events mean, the features
+                                 # (merged into cfg; another analysis = another domain file)
 
 snapshots:
   cadence: week              # week (Sundays) | month (month ends) | day
   max_days_inactive: 180     # population on S: first active <= S and last active >= S - this
-
-features:
-  spec_file: config/features.csv
-  groups:                    # every feature belongs to one group; this order is the catalog order
-    lifecycle: How long have we known the customer?
-    recency:   How long since they last did something?
-    frequency: How often are they active?
-    intensity: How much do they do per active day?
-    monetary:  How much value do they bring?
-    trend:     Are they speeding up or slowing down?
-    category:  Where are they on the tier ladder, and since when?
-    marketing: How do they react to our marketing?
-    moments:   What is happening on the calendar?
 
 labels:
   horizons_days: [30, 90]    # churned_{h}d, revenue_next_{h}d, label_{h}d_observed
@@ -119,15 +76,15 @@ dashboard:
   max_html_mb: 10            # render check fails above this size
 
 explore:                     # apps/explore: Shiny drill-down, like Power BI measures + a hierarchy
-  hierarchy: [tier, engagement_segment, customer_id]   # the drill path, top to bottom
+  hierarchy: [tier, engagement_segment, customer_id]   # the drill path, top to bottom (the entity last)
   measures:                  # name: a dplyr summary, evaluated in the current drill context
     customers: n_distinct(customer_id, na.rm = TRUE)
     revenue_7d: sum(revenue_7d, na.rm = TRUE)
     churn_rate_30d: mean(churned_30d, na.rm = TRUE)
   port: 4321                 # scripts/41_explore.R serves the app on http://localhost:<port>
   top_n: 25                  # bars shown per level (the largest by the chosen measure)
-  id: customer_id            # one scatter point per id; a brushed group is a set of ids
-  scatter:                   # the brushing chart: customers in the current drill context
+  scatter:                   # the brushing chart: one point per entity (domain.yml) in the drill
+                             # context; a brushed group is a set of entity ids
     x_axis: days_since_last_active
     y_axis: revenue_90d    # not "y:" — YAML reads a bare y as TRUE
     max_points: 5000         # the largest by y_axis are drawn; measures still use every customer

@@ -18,7 +18,8 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 ## Where things live (one place each)
 | what | where |
 |---|---|
-| every path, date, threshold, setting | `config/config.yml` (loaded into `cfg` by `R/setup.R`) |
+| every path, date, threshold, setting (the machinery) | `config/config.yml` (loaded into `cfg` by `R/setup.R`) |
+| what is analysed: entity, tiers, what events mean (`silver:`), the feature spec | `config/domain.yml` (merged into `cfg`; code reads `cfg$entity`, never `customer_id`) |
 | which steps run, in which order | `config: pipeline.steps` (`R/00_pipeline.R`) |
 | behavioural features (one row each, in 9 groups) | `config/features.csv` |
 | marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
@@ -36,7 +37,7 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
    `|>`. Avoid base `lapply`/`sapply`/`data.frame`/`read.csv`. Query the lake from R with dplyr +
    dbplyr (`tbl(con, "customer_day")`), and use `show_query()` to see the SQL. Layer
    transformations are dbplyr pipelines of small named stages, with their business rules in
-   config as dplyr strings (silver: `config: silver`; quality: `quality.checks`; gold:
+   config as dplyr strings (silver: `silver:` in `config/domain.yml`; quality: `quality.checks`; gold:
    `config/features.csv`). Only the simulator stays SQL (rule 7). Each run writes the SQL dbplyr
    generated to `data/_meta/*_compiled.sql`. A step hands its dates to the query through a temp
    view or table, so `sql_once()` renders each query once per session.

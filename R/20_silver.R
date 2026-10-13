@@ -38,7 +38,7 @@ silver_build <- function(con, cfg, date_from, date_to) {
   db_temp_view(con, "silver_input", glue_sql(
     "SELECT * FROM {lake_scan(cfg, 'bronze', 'events', 'event_date', con)}
      WHERE event_date BETWEEN {as.Date(date_from)} AND {as.Date(date_to)}", .con = con))
-  query <- sql_once(list("silver", cfg$silver, cfg$tiers), \() silver_stages(tbl(con, "silver_input"), cfg))
+  query <- sql_once(list("silver", cfg$entity, cfg$silver, cfg$tiers), \() silver_stages(tbl(con, "silver_input"), cfg))
   meta_write_sql(cfg, "silver_compiled.sql", query, "R/20_silver.R from config silver")
 
   staged <- db_stage(con, "silver_rows", query)
@@ -96,7 +96,7 @@ silver_deduplicate <- function(events) {
 
 #' Stage 3 · per day: the aggregation, one summary per config silver measure
 #' @param events deduplicated events; @param cfg config list
-#' @return lazy table, one row per customer per day
+#' @return lazy table, one row per entity per day
 silver_per_day <- function(events, cfg) {
   s <- cfg$silver
   cond <- \(text) rlang::parse_expr(text)
@@ -113,7 +113,7 @@ silver_per_day <- function(events, cfg) {
   last <- map(s$last, \(column) rlang::expr(arg_max(!!rlang::sym(column), event_ts)))
 
   events |>
-    group_by(customer_id, activity_date = event_date) |>
+    group_by(!!rlang::sym(cfg$entity), activity_date = event_date) |>   # entity: config/domain.yml
     summarise(!!!counts, !!!sums, !!!distinct, !!!last, .groups = "drop")
 }
 

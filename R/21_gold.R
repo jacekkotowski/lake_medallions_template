@@ -52,7 +52,7 @@ gold_build <- function(con, cfg, spec, snapshots) {
     return(tibble(date = as.Date(character()), rows = integer()))
   }
   gold_prepare(con, cfg, snapshots)
-  key <- list("gold", spec$name, spec$kind, spec$code, cfg$snapshots$max_days_inactive, cfg$calendar_file)
+  key <- list("gold", cfg$entity, spec$name, spec$kind, spec$code, cfg$snapshots$max_days_inactive, cfg$calendar_file)
   query <- tryCatch(sql_once(key, \() gold_features(con, cfg, spec)),
                     error = \(e) NULL)   # a feature that cannot even be translated: gold_check names it
   gold_check(con, cfg, spec, query)
@@ -76,28 +76,28 @@ gold_prepare <- function(con, cfg, snapshots) {
 
 #' The whole gold chain, as one lazy query over the dates set by `gold_prepare()`
 #' @param con DBI connection; @param cfg config list; @param spec compiled spec
-#' @return lazy table: snapshot_date, customer_id and one column per feature, in spec order
+#' @return lazy table: snapshot_date, the entity id and one column per feature, in spec order
 gold_features <- function(con, cfg, spec) {
   snaps <- tbl(con, "gold_snapshots")
   tbl(con, "gold_silver") |>
-    gold_daily() |>
-    gold_aggregate(snaps, spec) |>
+    gold_daily(cfg$entity) |>
+    gold_aggregate(snaps, spec, cfg$entity) |>
     left_join(gold_moments(snaps, gold_calendar(con, cfg), spec), by = "snapshot_date") |>
     gold_population(cfg) |>
     gold_derive(spec) |>
-    select(snapshot_date, customer_id, all_of(spec$name))
+    select(snapshot_date, all_of(cfg$entity), all_of(spec$name))
 }
 
 #' Stage 1 · daily: silver plus day-level change events, which need the previous day
 #'
 #' lag() looks at the customer's previous silver day, so it only ever looks back. The running
 #' count of active days serves the count_since_last family.
-#' @param silver silver customer_day (lazy)
-#' @return lazy table, one row per customer per day
-gold_daily <- function(silver) {
+#' @param silver silver customer_day (lazy); @param entity the entity id column (config/domain.yml)
+#' @return lazy table, one row per entity per day
+gold_daily <- function(silver, entity) {
   silver |>
-    group_by(customer_id) |>
-    window_order(activity_date) |>                    # LAG(...) OVER (PARTITION BY customer_id ORDER BY activity_date)
+    group_by(!!rlang::sym(entity)) |>
+    window_order(activity_date) |>                    # LAG(...) OVER (PARTITION BY <entity> ORDER BY activity_date)
     mutate(tier_changed = coalesce(as.integer(tier_rank_eod != lag(tier_rank_eod)), 0L),
            tier_up      = coalesce(as.integer(tier_rank_eod >  lag(tier_rank_eod)), 0L),
            tier_down    = coalesce(as.integer(tier_rank_eod <  lag(tier_rank_eod)), 0L),
@@ -107,13 +107,13 @@ gold_daily <- function(silver) {
 
 #' Stage 2 · aggregate: every behavioural feature is one summary over the days up to the snapshot
 #' @param daily lazy table from `gold_daily()`; @param snaps lazy table of snapshot dates
-#' @param spec compiled spec
-#' @return lazy table, one row per snapshot x customer with history up to it
-gold_aggregate <- function(daily, snaps, spec) {
+#' @param spec compiled spec; @param entity the entity id column
+#' @return lazy table, one row per snapshot x entity with history up to it
+gold_aggregate <- function(daily, snaps, spec, entity) {
   features <- spec_exprs(spec, "aggregate")
   snaps |>
     inner_join(daily, by = join_by(snapshot_date >= activity_date)) |>   # THE leakage guard: nothing after S
-    group_by(snapshot_date, customer_id) |>
+    group_by(snapshot_date, !!rlang::sym(entity)) |>
     summarise(first_active_date = min(if_else(is_active == 1, activity_date, NA), na.rm = TRUE),   # for the population
               last_active_date  = max(if_else(is_active == 1, activity_date, NA), na.rm = TRUE),
               !!!features, .groups = "drop")

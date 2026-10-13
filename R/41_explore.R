@@ -3,7 +3,7 @@
 # a filter context.
 # A measure is a summary expression (config explore.measures). The filter context is the list of
 # values picked so far along config explore.hierarchy; drill() filters by them and summarises the
-# measures by the next level. A brushed group of ids (explore.id) is one more filter:
+# measures by the next level. A brushed group of entity ids (cfg$entity) is one more filter:
 # compare_selection() gives the measures for the group and for the rest of the context.
 # On a dbplyr table it all runs in DuckDB; only the summaries and the scatter points are collected.
 #   drill(tbl(con, "training_table"), list(), cfg)                  # by tier
@@ -57,7 +57,7 @@ drill <- function(data, picked, cfg) {
 explore_points <- function(data, picked, cfg) {
   s <- cfg$explore$scatter
   explore_filter(data, picked) |>
-    select(all_of(unique(c(cfg$explore$id, drill_level(picked, cfg), s$x_axis, s$y_axis)))) |>
+    select(all_of(unique(c(cfg$entity, drill_level(picked, cfg), s$x_axis, s$y_axis)))) |>
     slice_max(.data[[s$y_axis]], n = s$max_points, with_ties = FALSE) |>
     collect()
 }
@@ -69,7 +69,7 @@ explore_points <- function(data, picked, cfg) {
 #' @param cfg config list
 #' @return tibble: group ("selected", "rest") plus one column per measure
 compare_selection <- function(data, picked, selected, cfg) {
-  id <- cfg$explore$id
+  id <- cfg$entity
   explore_filter(data, picked) |>
     mutate(group = if_else(.data[[id]] %in% !!selected, "selected", "rest")) |>
     group_by(group) |>

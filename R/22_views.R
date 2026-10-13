@@ -55,7 +55,7 @@ views_register <- function(con, cfg) {
   view_create(con, "runs", tbl(con, sql(str_c("SELECT * FROM ", run_log_source(con, cfg)))))
   view_create(con, "labels", views_labels(con, cfg))
   view_create(con, "training_table",   # what was known on S, next to what happened afterwards
-              inner_join(tbl(con, "features"), tbl(con, "labels"), by = c("snapshot_date", "customer_id")))
+              inner_join(tbl(con, "features"), tbl(con, "labels"), by = c("snapshot_date", cfg$entity)))
   invisible(c(lake$view, "calendar", "tiers", "feature_catalog", "runs", "labels", "training_table"))
 }
 
@@ -72,7 +72,7 @@ view_create <- function(con, name, lazy) {
 #' A label is "observed" only when the whole window (S, S + h] has been loaded. Until then it is
 #' NULL, never 0, because "has not come back yet" is not "churned" (right-censoring).
 #' @param con DBI connection with the features and customer_day views; @param cfg config list
-#' @return lazy table: snapshot_date, customer_id, then label_{h}d_observed, churned_{h}d,
+#' @return lazy table: snapshot_date, the entity id, then label_{h}d_observed, churned_{h}d,
 #'   revenue_next_{h}d per horizon
 views_labels <- function(con, cfg) {
   horizons <- as.integer(unlist(cfg$labels$horizons_days))
@@ -89,14 +89,15 @@ views_labels <- function(con, cfg) {
     list_flatten()
 
   last_loaded <- tbl(con, "customer_day") |> summarise(last_day = max(activity_date, na.rm = TRUE))   # nothing after it is known
-  future_days <- tbl(con, "customer_day") |> select(customer_id, activity_date, is_active, revenue)
+  entity <- rlang::sym(cfg$entity)
+  future_days <- tbl(con, "customer_day") |> select(!!entity, activity_date, is_active, revenue)
   tbl(con, "features") |>
-    select(snapshot_date, customer_id) |>
+    select(snapshot_date, !!entity) |>
     mutate(window_end = snapshot_date + !!max(horizons)) |>
-    # each customer's days after S, up to the longest horizon (none: the customer left)
-    left_join(future_days, by = join_by(customer_id, snapshot_date < activity_date, window_end >= activity_date)) |>
+    # each entity's days after S, up to the longest horizon (none: it left)
+    left_join(future_days, by = join_by(!!entity, snapshot_date < activity_date, window_end >= activity_date)) |>
     cross_join(last_loaded) |>
-    group_by(snapshot_date, customer_id, last_day) |>
+    group_by(snapshot_date, !!entity, last_day) |>
     summarise(!!!labels, .groups = "drop") |>
     select(-last_day)
 }

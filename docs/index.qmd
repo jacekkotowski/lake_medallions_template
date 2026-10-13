@@ -101,7 +101,7 @@ tbl(demo$con, "training_table") |>
 | add, remove or reorder a processing step | `config: pipeline.steps` ([Adapt & grow](90_adapt.qmd)) |
 | change campaigns, holidays, seasons | `config/calendar.csv` |
 | see the shape and meaning of every column | `config/contracts/*.yml` |
-| change what an event means for the day (counts, money, flags) | `config: silver` ([Silver](20_silver.qmd)) |
+| change what is analysed: entity, tiers, what an event means (counts, money, flags) | `config/domain.yml` ([Silver](20_silver.qmd)) |
 | read the SQL each step ran | `data/_meta/silver_compiled.sql`, `data/_meta/features_compiled.sql` |
 | read what each feature compiled to | `data/_meta/feature_catalog.csv` (also the `feature_catalog` view) |
 | see what ran and how long it took | `data/_meta/runs.csv` (also the `runs` view) |

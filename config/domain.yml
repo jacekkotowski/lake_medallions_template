@@ -1,0 +1,55 @@
+# domain.yml — what this analysis is about: the entity, what its events mean, its features.
+# Everything specific to one business or one kind of event analysis lives here (with
+# config/features.csv, config/calendar.csv and the contracts); config/config.yml is the machinery.
+# For another business or another event analysis, start from a copy of this file and point
+# config.yml `domain_file` at it. Merged into `cfg` by R/setup.R (cfg$entity, cfg$tiers, ...).
+
+entity: customer_id        # the id of what is analysed: one silver row per entity per day, one gold
+                           # row per entity per snapshot. Its column name in the contracts and the
+                           # source must match.
+
+tiers: [basic, plus, premium]    # the ranked category, ordered low -> high; rank = position (1 = lowest)
+
+calendar_file: config/calendar.csv   # planned moments: campaigns, holidays, seasons
+
+silver:                    # step 20: what one entity's events on one day add up to (R/20_silver.R).
+                           # Every condition is a dplyr expression on one event (or, in flags, on
+                           # the day's totals). A new measure = one line here + one in
+                           # config/contracts/customer_day.yml. Column order = the order below.
+  lowercase: [event_type, channel, tier]   # text normalised to trimmed lower case
+  money_events: [purchase, refund]         # events whose amount is money; any other amount, and a
+                                           # negative one, becomes NULL ("unknown"), never 0
+  counts:                  # name: the events it counts
+    n_events:    "event_type != 'campaign_contact'"   # the customer's own actions
+    n_visits:    "event_type == 'visit'"
+    n_purchases: "event_type == 'purchase'"           # also when the amount was unusable
+    n_support:   "event_type == 'support'"
+    n_contacts:  "event_type == 'campaign_contact'"   # ours, not theirs
+    n_responses: "event_type == 'campaign_response'"
+  sums:                    # name: a column added up over some events (0 when none)
+    revenue:       {column: amount, where: "event_type == 'purchase'"}
+    refund_amount: {column: amount, where: "event_type == 'refund'"}
+  distinct:                # name: distinct values of a column over some events
+    n_channels:    {column: channel, where: "event_type != 'campaign_contact'"}
+  last:                    # name: a column's value on the day's last event (state at end of day)
+    tier_eod: tier
+  ranks:                   # name: position of a `last` value in `tiers` (1 = lowest)
+    tier_rank_eod: tier_eod
+  flags:                   # name: 1 when the day's totals meet the condition, else 0
+    is_active:             "n_events > 0"
+    is_high_intensity_day: "n_events >= 4"
+    is_big_spend_day:      "revenue >= 250"
+    is_weekend:            "isodow(activity_date) >= 6"   # DuckDB's ISO weekday: 6 = Sat, 7 = Sun
+
+features:                  # step 21: one row per behavioural feature in the spec file
+  spec_file: config/features.csv
+  groups:                  # every feature belongs to one group; this order is the catalog order
+    lifecycle: How long have we known the customer?
+    recency:   How long since they last did something?
+    frequency: How often are they active?
+    intensity: How much do they do per active day?
+    monetary:  How much value do they bring?
+    trend:     Are they speeding up or slowing down?
+    category:  Where are they on the tier ladder, and since when?
+    marketing: How do they react to our marketing?
+    moments:   What is happening on the calendar?

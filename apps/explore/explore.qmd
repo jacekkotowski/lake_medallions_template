@@ -20,7 +20,7 @@ views_register(con, cfg)
 data <- tbl(con, "training_table") |> left_join(tbl(con, "tiers"), by = "tier_rank")   # tier names
 snapshots <- data |> filter(label_30d_observed == 1) |> distinct(snapshot_date) |>
   arrange(desc(snapshot_date)) |> pull() |> as.character()   # selectInput turns Dates into numbers
-id <- cfg$explore$id
+id <- cfg$entity                 # one scatter point per entity (config/domain.yml)
 axes <- cfg$explore$scatter
 ```
 

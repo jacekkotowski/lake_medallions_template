@@ -445,3 +445,19 @@ and easy to learn.
   contracts and simulator; renaming the entity touches code. A config `entity` name would fix it.
 * **Verified:** 142 expectations; docs re-rendered from scratch (freeze cleared); dashboard 8/8
   PASS; explore app driven with `shiny::testServer`.
+
+## 2026-10-13 — `config/domain.yml`: what is analysed, apart from the machinery
+
+* **Decision (user):** the entity becomes a config setting, kept separately, for a particular event
+  analysis. Read as: everything specific to one analysis moves out of `config.yml` into
+  `config/domain.yml` — `entity: customer_id`, `tiers`, `calendar_file`, `silver:` (what events
+  mean for the day) and `features:` (spec file and groups). `config.yml` keeps the machinery
+  (paths, period, pipeline, quality, snapshots, labels, dashboard, explore) and names the domain
+  with `domain_file:`. `cfg_load()` merges the two, so `cfg$entity`, `cfg$silver`, ... are unchanged
+  for the code. Another business or event analysis = another domain file.
+* **The steps no longer spell the entity.** Silver, gold, labels and the explore app use
+  `cfg$entity` (`!!rlang::sym()`, `all_of()`, `join_by(!!entity, ...)`); `explore.id` is gone (the
+  scatter is per entity). A test fails if `customer_id` appears in the code of those files.
+  Still `customer_id`: the contracts (YAML column names), the simulator SQL and the fixture —
+  renaming the entity means renaming those columns too, documented in docs/90 and the skill.
+* **Verified:** 143 expectations (golden unchanged); the setup message shows the entity.

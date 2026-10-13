@@ -14,3 +14,10 @@ test_that("no file of the project hard-codes an absolute path", {
     mutate(file = str_remove(file, str_c(here::here(), "/")))
   expect_equal(nrow(hits), 0, info = str_c(hits$file, ":", hits$n, collapse = "\n"))
 })
+
+test_that("the lake steps never spell the entity: it comes from config/domain.yml (cfg$entity)", {
+  steps <- here::here("R", c("20_silver.R", "21_gold.R", "21_features_spec.R", "22_views.R", "41_explore.R"))
+  code <- map(steps, read_lines) |> set_names(basename(steps)) |>
+    map(\(lines) str_subset(str_remove(lines, "#.*$"), fixed(cfg$entity)))   # code, not comments
+  expect_equal(lengths(code), set_names(rep(0L, length(steps)), basename(steps)))
+})

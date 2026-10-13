@@ -4,7 +4,7 @@ title: "20 · Silver: aggregation 1 — events become days"
 
 | step | code | run it alone |
 |---|---|---|
-| 20 silver | `R/20_silver.R`, measures in `config: silver` | `Rscript scripts/20_silver.R [from [to]]` |
+| 20 silver | `R/20_silver.R`, measures in `config/domain.yml` (`silver:`) | `Rscript scripts/20_silver.R [from [to]]` |
 
 ```{r}
 #| include: false
@@ -71,7 +71,8 @@ tibble(stage = c("bronze", "deduplicated"),
 
 ## 3. `silver_per_day()`: the aggregation
 
-One `group_by(customer_id, activity_date)` and one summary per measure in `config: silver`:
+One `group_by(<entity>, activity_date)` and one summary per measure in `config/domain.yml`
+(`silver:`). The entity, here `customer_id`, is `entity:` in the same file:
 
 ```{r}
 #| echo: false
