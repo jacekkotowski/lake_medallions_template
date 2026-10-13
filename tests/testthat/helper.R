@@ -10,7 +10,7 @@ source(here::here("R", "setup.R"), encoding = "UTF-8")
 #' @return config list
 test_cfg <- function(..., env = parent.frame()) {
   root <- withr::local_tempdir(.local_envir = env)
-  paths <- list(lake = "lake", meta = "_meta", landing = "landing") |>
+  paths <- list(lake = "lake", meta = "_meta", landing = "landing", models = "models") |>
     map(\(p) normalizePath(file.path(root, p), winslash = "/", mustWork = FALSE))
   utils::modifyList(cfg, list(paths = paths, ...))
 }

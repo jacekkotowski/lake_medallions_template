@@ -17,7 +17,7 @@ options(knitr.kable.NA = "–")   # NULL ("never happened") shows as a dash, not
 #' @return list(cfg, con)
 docs_lake <- function(name, overrides, landing = NULL) {
   root <- file.path(tempdir(), name)
-  paths <- list(lake = "lake", meta = "_meta", landing = "landing") |>
+  paths <- list(lake = "lake", meta = "_meta", landing = "landing", models = "models") |>
     map(\(p) normalizePath(file.path(root, p), winslash = "/", mustWork = FALSE))
   if (!is.null(landing)) paths$landing <- normalizePath(landing, winslash = "/")
   c <- utils::modifyList(cfg, overrides)

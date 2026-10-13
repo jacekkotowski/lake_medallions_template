@@ -1,0 +1,11 @@
+# Segments: step 31 — each entity on each snapshot date, assigned to the nearest k-means centre of
+# the trained segments model (data/models/segments.rds).
+dataset: segments
+layer: gold
+grain: one row per entity per snapshot date
+key: [customer_id, snapshot_date]
+columns:
+  snapshot_date: {type: DATE,    nullable: false, description: "The snapshot (partition: one folder per date)"}
+  customer_id:   {type: BIGINT,  nullable: false, description: "The entity (config/domain.yml entity)"}
+  segment:       {type: INTEGER, nullable: false, min: 1, description: "Segment id; 1 = the largest segment in the training window"}
+  segment_name:  {type: VARCHAR, nullable: false, description: "What sets the segment apart: its two most distinctive features"}

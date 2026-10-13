@@ -461,3 +461,35 @@ and easy to learn.
   Still `customer_id`: the contracts (YAML column names), the simulator SQL and the fixture —
   renaming the entity means renaming those columns too, documented in docs/90 and the skill.
 * **Verified:** 143 expectations (golden unchanged); the setup message shows the entity.
+
+## 2026-10-13 — Cleanup phase 6a: the modelling base and segments (step 31)
+
+* **RD_churn joins the lake (user).** Its data science is ported onto the lake's grain (entity ×
+  snapshot from `training_table`), cleaned, in sub-steps 6a–6f. RD_churn itself is untouched; code
+  comments name what came from where.
+* **Not ported: RD_churn's recency adjustment.** It corrects visit-level scores for the quiet days
+  between a visit and the decision date. The lake scores on snapshot dates, where
+  `days_since_last_active` is already a feature, so there is nothing to correct.
+* **New dependencies** (CLAUDE.md rule 9): rsample, recipes, parsnip, workflows, tune, dials,
+  yardstick, tidyclust, cluster, withr for model seeds; glmnet and ranger engines; sf and leaflet
+  for the map. Installed into renv; `renv.lock` records each one when code first uses it.
+  `models_attach()` loads them only for model work (one spelled-out `library()` per package, so
+  renv's scan sees them); `R/setup.R` stays fast.
+* **Training is a script, applying is a pipeline step.** `scripts/31_segments.R` trains and saves
+  `data/models/segments.rds` (+ a row in `data/_meta/models.csv`), then assigns every snapshot.
+  `step_segments` (now in `pipeline.steps`) assigns each new snapshot and is `skipped` while no
+  model exists. A lake rebuild keeps `data/models/`. Test and docs lakes get their own models
+  folder (`paths.models`).
+* **The split is counted backwards** from the last snapshot with an observed label: holdout, a
+  one-horizon gap, calibration, a gap, then train (RD_churn's `make_split()` idea), so it fits any
+  period without editing dates. Settings: `models.split` in `config/domain.yml`.
+* **Segments:** log(1 + x) of long-tailed features, z-scores, k-means (`tidyclust`, 25 starts,
+  seeded); k by the average silhouette over `k_range` on a sample; fitted on the latest 8 snapshots;
+  every snapshot assigned to the nearest centre, so ids are stable over time. Names come from the
+  data: the two features furthest from average. On the default lake: k = 3, and without seeing any
+  label the segments separate 30-day churn (demo lake: 1%, 17%, 85%). Output: lake
+  `gold/segments/`, contract `segments.yml`, optional view `segments`.
+* `model_write()` casts each column to its contract type (R has no BIGINT, so ids came back as
+  DOUBLE).
+* **Verified:** segments tests (skip until trained, every snapshot assigned, reproducible, split
+  gaps); docs page 31 renders.

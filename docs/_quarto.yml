@@ -16,6 +16,9 @@ website:
         contents:
           - 20_silver.qmd
           - 21_gold.qmd
+      - section: "3x · Data science"
+        contents:
+          - 31_segments.qmd
       - section: "4x · Presentation"
         contents:
           - 40_presentation.qmd

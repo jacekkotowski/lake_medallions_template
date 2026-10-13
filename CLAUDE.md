@@ -10,7 +10,9 @@ Every processing step has one number, used in `R/NN_<step>.R` (the code), `scrip
 (run it alone) and `docs/NN_<step>.qmd` (explain it). Tens are stages: **0x** infrastructure
 (`00_db`, `00_lake`, `00_contracts`, `00_run_log`, `00_pipeline`), **1x** ingestion and quality
 (`10_source` + `10_source_<kind>`, `11_bronze`, `12_quality`), **2x** lake layers (`20_silver`, `21_gold`,
-`22_views`), **3x** data science, **4x** presentation (`40_dashboard`, `41_explore`), **90** adapt.
+`22_views`), **3x** data science (`30_model_base`, `31_segments`, …; trained by
+`scripts/3x_*.R`, applied to new snapshots by pipeline steps that are skipped until a model exists,
+saved in `data/models/`), **4x** presentation (`40_dashboard`, `41_explore`), **90** adapt.
 A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, rows) or NULL
 (skipped); `config: pipeline.steps` lists which run, in order. A new source kind is one file
 `R/10_source_<kind>.R` defining `source_from_<kind>()`.
@@ -60,8 +62,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
    partition date; rewriting a date replaces only that folder.
 6. Features may only use silver rows with `activity_date <= snapshot_date`. The no-leakage test
    guards this. Labels are views and are never materialised.
-7. Determinism: the simulator uses `hash(...)`, never `random()`. Use `withr::with_seed` in tests
-   only.
+7. Determinism: the simulator uses `hash(...)`, never `random()`. Models draw with
+   `withr::with_seed(cfg$models$seed, ...)` (folds, k-means starts, bootstrap), so a retrain gives
+   the same model; elsewhere `withr::with_seed` is for tests only.
 8. Scripts (`scripts/run_*.R`, `scripts/NN_*.R`) run via `Rscript` from the project root and exit
    non-zero on failure. Pipeline loops are `for` loops, not purrr: purrr wraps a step's error in
    "In index: i" and hides which step failed.
@@ -72,6 +75,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
    - dashboards only: ggplot2, crosstalk, plotly, reactable, reactablefmtr, htmltools; plus
      rvest/jsonlite/rmarkdown for its render check.
    - apps only: shiny and plotly (`apps/explore/`);
+   - data science (steps 3x, attached by `models_attach()`, not by setup.R): rsample, recipes,
+     parsnip, workflows, tune, dials, yardstick, tidyclust, cluster, withr (seeds), and the engines
+     glmnet and ranger; sf and leaflet for the map (step 36);
    - project library: renv (versions pinned in `renv.lock`).
 
    Anything else needs a `DECISIONS.md` entry first.

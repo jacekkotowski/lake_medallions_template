@@ -39,6 +39,12 @@ quarto render docs/                  # the teaching site (docs/_site/index.html)
 Or step by step: `11_bronze.R`, `12_quality.R`, `20_silver.R`, `21_gold.R`, `22_views.R` (each
 takes an optional `from [to]` date range).
 
+Data science (steps 3x) trains on `training_table` and writes back to the lake:
+
+```bash
+Rscript scripts/31_segments.R        # k-means behaviour segments, assigned to every snapshot
+```
+
 ```r
 source("R/setup.R")
 con <- db_connect(cfg)

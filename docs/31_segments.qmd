@@ -1,0 +1,127 @@
+---
+title: "31 · Segments: who behaves alike? (unsupervised)"
+---
+
+| step | code | run it |
+|---|---|---|
+| 30 model base | `R/30_model_base.R`: frame, split, save/load, writing to the lake | (used by every 3x step) |
+| 31 segments | `R/31_segments.R`, settings in `models.segments` of `config/domain.yml` | `Rscript scripts/31_segments.R` (train + assign); then the pipeline step `segments` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+seg_cfg <- demo$cfg
+seg_cfg$models$segments$reference_weeks <- 8
+model <- segments_train(demo$con, seg_cfg)
+run_steps(seg_cfg, spec, "segments")
+views_register(demo$con, seg_cfg)
+```
+
+Segments group customers whose **behaviour** looks alike, without telling the algorithm what to
+look for: no label, no target. They answer "what kinds of customers do we have?", and they make
+the drill-downs and the churn model easier to read ("the churn risk sits in segment 2").
+
+## How
+
+1. **Features**: `models.segments.features`, the behaviour of the last weeks: recency,
+   frequency, intensity, money, tenure, marketing response, tier. Long-tailed counts and money
+   get `log(1 + x)`, then every feature is turned into standard deviations (z-scores), so no single
+   unit dominates.
+2. **k-means** (`tidyclust::k_means()`) puts each customer with the nearest of *k* centres.
+3. **How many segments?** For each *k* in `k_range`, the **average silhouette** says how much
+   closer customers are to their own segment than to the next one (higher = better separated).
+   `k: auto` takes the best.
+4. **Names come from the data**: each segment is named after the two features where its centre
+   is furthest from the average.
+5. The model is fitted once on the latest `reference_weeks` snapshots and saved to
+   `data/models/segments.rds`. Every snapshot, past and future, is then assigned to the nearest
+   centre, so **a segment id means the same thing in every week**, and moving between segments is
+   meaningful.
+
+The code is a tidymodels workflow:
+
+```r
+recipe(~ ., data = rows) |>
+  update_role(snapshot_date, customer_id, new_role = "id") |>
+  step_log(all_of(log_features), offset = 1) |>
+  step_normalize(all_predictors())
+workflow(rec, k_means(num_clusters = k) |> set_engine("stats", nstart = 25)) |> fit(rows)
+```
+
+## How many segments?
+
+```{r}
+#| fig-height: 3
+ggplot(model$silhouette, aes(k, silhouette)) +
+  geom_line() + geom_point() +
+  geom_point(data = filter(model$silhouette, k == model$k), shape = 21, size = 5, stroke = 1.2) +
+  labs(title = "Average silhouette width by number of segments",
+       subtitle = str_glue("Ringed: k = {model$k}, used below"), x = "k", y = NULL)
+```
+
+## Who are the segments?
+
+```{r}
+model$profile |>
+  select(segment, segment_name, entities, share) |>
+  mutate(share = scales::percent(share, 1)) |>
+  knitr::kable()
+```
+
+Each segment's centre in standard deviations from the average (red: above, blue: below):
+
+```{r}
+#| fig-height: 3.5
+model$profile |>
+  select(segment, all_of(model$features)) |>
+  pivot_longer(-segment, names_to = "feature", values_to = "z") |>
+  ggplot(aes(feature, factor(segment), fill = z)) +
+  geom_tile(colour = "white") +
+  geom_text(aes(label = round(z, 1)), size = 3) +
+  scale_fill_gradient2(low = "#2a78d6", mid = "#f0efec", high = "#e34948") +
+  labs(x = NULL, y = "segment", fill = "z") +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+```
+
+## Over time, and what happens next
+
+Because ids are stable, the share of each segment is a time series:
+
+```{r}
+#| fig-height: 3
+tbl(demo$con, "segments") |>
+  count(snapshot_date, segment_name) |>
+  collect() |>
+  ggplot(aes(snapshot_date, n, fill = segment_name)) +
+  geom_area() +
+  labs(x = NULL, y = "customers", fill = NULL) +
+  theme(legend.position = "bottom", legend.direction = "vertical")
+```
+
+Joined with the labels, segments already separate churn, without ever having seen it:
+
+```{r}
+tbl(demo$con, "training_table") |>
+  filter(label_30d_observed == 1) |>
+  inner_join(tbl(demo$con, "segments"), by = c("snapshot_date", "customer_id")) |>
+  group_by(segment, segment_name) |>
+  summarise(rows = n(), churn_30d = mean(churned_30d, na.rm = TRUE),
+            revenue_next_30d = mean(revenue_next_30d, na.rm = TRUE), .groups = "drop") |>
+  arrange(segment) |>
+  collect() |>
+  mutate(churn_30d = scales::percent(churn_30d, 0.1), revenue_next_30d = round(revenue_next_30d)) |>
+  knitr::kable()
+```
+
+## Read with care
+
+* Segments are **typical patterns**, not facts about one customer: a customer near the border
+  between two centres could have gone either way.
+* The names describe the centre relative to the average customer *in the reference weeks*.
+  Retrain (`Rscript scripts/31_segments.R`) when behaviour has shifted; `data/_meta/models.csv`
+  keeps the history of trainings.
+* Correlated features (30- and 90-day activity) can both appear in names; to segment on other
+  behaviour, edit `models.segments.features`.
+
+Next: the [churn model](32_churn.qmd) predicts *who* will leave.

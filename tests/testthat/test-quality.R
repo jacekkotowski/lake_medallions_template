@@ -22,7 +22,7 @@ test_that("quality_judge applies fixed limits and the same-weekday baseline", {
 test_that("the quality step writes one row per day and check, and registers the view", {
   cfg <- sim_cfg(); con <- test_con(cfg)
   steps <- run_rebuild(cfg, spec)
-  expect_equal(steps$step, c("wipe", "bronze", "quality", "silver", "gold"))
+  expect_equal(steps$step[1:3], c("wipe", "bronze", "quality"))
   views_register(con, cfg)
   q <- tbl(con, "quality") |> collect()
   n_days <- tbl(con, "events") |> distinct(event_date) |> count() |> pull(n)

@@ -7,6 +7,7 @@ paths:
   lake: data/lake          # bronze/ silver/ gold/ — Parquet, one folder per partition date
   meta: data/_meta         # runs.csv, feature_catalog.csv, features_compiled.sql
   landing: data/landing    # source.kind = files: drop event exports here
+  models: data/models      # trained models (steps 3x); a rebuild of the lake keeps them
 
 period:
   start: "2025-01-01"      # first day a full rebuild loads
@@ -14,7 +15,9 @@ period:
                            # simulator, docs and dashboards are reproducible.
 
 pipeline:                  # the steps run_rebuild / run_daily run, in this order. Each name is a
-  steps: [bronze, quality, silver, gold]   # function step_<name>() in a numbered R/ file (R/00_pipeline.R)
+  steps: [bronze, quality, silver, gold, segments]   # function step_<name>() in a numbered R/ file
+                                                     # (R/00_pipeline.R); a model step is skipped
+                                                     # until its model is trained (scripts/3x_*.R)
 
 quality:                   # step 12: soft data-quality checks on each day of bronze (R/12_quality.R).
                            # They warn and never stop a run; the contracts are the hard gate.
