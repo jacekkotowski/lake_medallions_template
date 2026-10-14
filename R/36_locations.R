@@ -6,6 +6,7 @@
 # when their steps have run.
 # Reads:   views features, locations, and scores / revenue when present
 # Writes:  nothing to the lake; scripts/36_locations.R writes data/_meta/locations.csv
+# Checks:  none (an analysis); model measures appear only when their views exist
 # Config:  locations_file in config/domain.yml; the `store` feature in config/features.csv
 # Adapt:   other places = another locations.csv (store_id, store_name, city, lat, lon) and a
 #          feature naming each entity's store_id; other measures = locations_measures()

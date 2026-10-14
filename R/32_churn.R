@@ -8,6 +8,7 @@
 #   4 evaluate everything on the holdout   5 cluster bootstrap of the coefficients
 # Reads:   training_table (rows whose label is observed)
 # Writes:  data/models/churn.rds (+ a row in data/_meta/models.csv)
+# Checks:  train / calibration / holdout in time order, a label horizon apart (model_split() stops if too short)
 # Config:  models.seed, models.split, models.churn.* in config/domain.yml
 # Adapt:   another outcome = models.churn.label (any 0/1 label column); predictors = all gold
 #          features except models.churn.exclude

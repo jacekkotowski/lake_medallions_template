@@ -12,6 +12,7 @@
 #   drill(filter(data, snapshot_date == S), list(tier = "plus"), c("tier", "city"), cfg)
 # Reads:     views features, tiers, and segments / scores / revenue / locations / labels when present
 # Writes:    nothing
+# Checks:    none; a dimension or measure whose columns the table lacks is left out
 # Config:    explore in config/domain.yml (dimensions, derived, measures, scatter axes) and
 #            config/config.yml (port, top_n, trend_members, max_points)
 # Adapt:     a new dimension or measure = one line in config/domain.yml explore:

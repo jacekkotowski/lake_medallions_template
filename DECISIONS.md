@@ -671,3 +671,20 @@ and easy to learn.
 * ggplot2 and leaflet are already approved for dashboards and step 36; no new dependency.
 * Helpers in a knitr document must not shadow base functions knitr calls: a helper named
   `missing()` broke the render (knitr calls `missing(options)`).
+
+## 2026-10-14 — Cleanup phase 7c–d: docs per step, PLAN.md r7, CLAUDE.md
+* **The start page lists every step** (31–36 and 42 were missing) and a table of what each step
+  reads, writes and checks, **parsed from the headers of `R/NN_*.R`**, so it cannot drift from the
+  code. Six headers gained the `Checks:` line they lacked (22, 30, 32, 35, 36, 41). The table is
+  emitted as escaped HTML: in markdown, `<kind>` vanished as a tag and `cfg$paths$landing` turned
+  into a formula.
+* **No new pages for 22 views and 30 model base:** views are explained on the gold page (labels),
+  the model base on the churn page; a page per *stage* where a step is small keeps the site short.
+* **The whole site re-rendered from an empty `_freeze/`** (13 pages), so no page is stale.
+* **PLAN.md revision 7** (its history already had r5 and r6 for Shaper; the cleanup plan's "rev 5"
+  is this one): describes the lake as built (dbplyr, numbered steps, domain.yml, 10 groups, stores),
+  the data-science and presentation steps, the layout and the growth catalog, replacing the r4
+  text (SQL files, nine groups, "a model" as a non-goal).
+* **CLAUDE.md:** where model settings, explorer config, trained models, the 3x outputs and the
+  report live; how to verify the report and open the app (`127.0.0.1`); the suite takes about five
+  minutes now (250 expectations, model tests included), not two.

@@ -12,6 +12,7 @@
 #                                  placebo (PRE late - PRE early, which should be ~0)
 # Reads:   bronze events (contact / response per campaign), silver customer_day, the segments view
 # Writes:  nothing to the lake (an analysis); scripts/35_campaign.R writes data/_meta/campaign_effects.csv
+# Checks:  a placebo window (PRE late - PRE early) tests the parallel-trends assumption
 # Config:  models.campaign.* in config/domain.yml; config/calendar.csv
 # Run:     Rscript scripts/35_campaign.R [moment_id]
 # Called by: scripts/35_campaign.R; tests; docs

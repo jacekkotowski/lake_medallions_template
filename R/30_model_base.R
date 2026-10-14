@@ -4,6 +4,7 @@
 # Reads:   the lake's training_table / features (through views or lake_tbl)
 # Writes:  data/models/<name>.rds (a trained model and what it needs to be applied);
 #          data/_meta/models.csv (one row per training: name, when, windows, main metric)
+# Checks:  model_write() checks the dataset's contract before every write to the lake
 # Config:  models.* in config/domain.yml; paths.models
 # Adapt:   another model = a new numbered file using these functions (R/31_segments.R is the
 #          smallest example)

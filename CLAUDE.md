@@ -31,6 +31,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 | the one SQL file left: the simulator (rule 7) | `sql/simulator_events.sql` |
 | the semantic layer (views used by everything downstream) | `R/22_views.R` (labels, `training_table`) |
 | the SQL each step ran (generated) + the expanded feature catalog | `data/_meta/silver_compiled.sql`, `features_compiled.sql`, `feature_catalog.csv` |
+| model settings; the explorer's dimensions and measures | `models:` and `explore:` in `config/domain.yml` |
+| trained models; what the 3x scripts report | `data/models/*.rds`; `data/_meta/{models,monitoring,campaign_effects,locations}.csv` |
+| the static models report (step 42) | `dashboards/reports/models.qmd`, checked by `scripts/42_report.R` |
 | run log | `data/_meta/runs.csv` |
 | package versions (renv) | `renv.lock`, restored by `scripts/00_install.R` |
 | archived: Shaper in Docker (self-contained, not loaded by `R/setup.R`) | `archive/shaper/` (its `README.md`) |
@@ -90,7 +93,7 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 ## Verify
 - `Rscript scripts/00_install.R`: once per machine; renv restores the exact versions of `renv.lock`.
   After adding a package: `renv::snapshot()` and commit `renv.lock`.
-- `Rscript scripts/run_tests.R`: the whole suite, about two minutes. `tests/testthat/fixtures/golden/`
+- `Rscript scripts/run_tests.R`: the whole suite, about five minutes. `tests/testthat/fixtures/golden/`
   holds the silver/gold/label outputs a rewrite must reproduce; regenerate with
   `Rscript tests/make_golden.R` only for an intended change, with a `DECISIONS.md` entry.
 - `Rscript scripts/run_rebuild.R`: a full simulator lake into `data/lake`. Rebuild after changing
@@ -99,7 +102,10 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 - After changing `config/features.csv`, read `data/_meta/feature_catalog.csv` (each feature's
   compiled dplyr code) and `data/_meta/features_compiled.sql` (the SQL that runs).
 - `Rscript scripts/40_dashboard.R`: done only when every check prints PASS. Dashboard rules
-  and gotchas are in `dashboards/CLAUDE.md`.
+  and gotchas are in `dashboards/CLAUDE.md`. `Rscript scripts/42_report.R`: the models report,
+  done when every check passes.
+- The explorer: `Rscript scripts/41_explore.R`, then open `http://127.0.0.1:4321` (not `localhost`).
+  Its server code can be driven headless with `shiny::testServer` on the .qmd's setup + server chunks.
 - `quarto render docs/`: the teaching site. `freeze: auto` re-runs only pages whose own source
   changed, so a page that reads config or `R/` can be stale after you change those: render it alone
   (`quarto render docs/90_adapt.qmd`) or delete `docs/_freeze/` first.

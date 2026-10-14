@@ -8,6 +8,7 @@
 #   tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(churned_30d)
 # Reads:   the lake (bronze, silver, gold must exist), data/_meta, config/calendar.csv, cfg$tiers
 # Writes:  views on a connection (each view's SQL comes from a dbplyr pipeline)
+# Checks:  none; a label stays NULL (with label_{h}d_observed = 0) until its horizon has passed
 # Config:  labels.horizons_days, tiers
 # Adapt:   another outcome = one more label in views_labels(); another dataset = one row in
 #          views_lake()

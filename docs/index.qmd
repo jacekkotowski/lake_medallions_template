@@ -52,10 +52,41 @@ flowchart LR
 | 20 | silver `customer_day` | customer × day | clean, deduplicate, **aggregate events into a day** | [Silver](20_silver.qmd) |
 | 21 | gold `features` | customer × snapshot date | **aggregate days into behaviour as of the date** | [Gold](21_gold.qmd) |
 | 22 | views `labels`, `training_table` | customer × snapshot date | what happened afterwards, honestly censored | [Gold](21_gold.qmd#labels) |
-| 40–41 | dashboard, explore app | — | show it to people | [Presentation](40_presentation.qmd) |
+| 31 | gold `segments` | customer × snapshot date | **unsupervised:** k-means behaviour segments | [Segments](31_segments.qmd) |
+| 32 | model `churn.rds` | — | **supervised:** a calibrated churn probability | [Churn](32_churn.qmd) |
+| 33 | gold `revenue` | customer × snapshot date | next-30-day revenue forecast | [Revenue](33_revenue.qmd) |
+| 34 | gold `scores` | customer × snapshot date | every snapshot scored, explained and monitored | [Scores](34_scores.qmd) |
+| 35 | (an analysis) | campaign × KPI × window | **did a campaign work?** an event study with a placebo | [Campaign](35_campaign.qmd) |
+| 36 | (an analysis) | store or city × snapshot | where the customers and the risk are, on a map | [Locations](36_locations.qmd) |
+| 40–42 | dashboard, explore app, models report | — | show it to people | [Presentation](40_presentation.qmd) |
 
 The step number is the same in `R/`, `scripts/` and these pages: `R/20_silver.R` is run alone by
 `scripts/20_silver.R` and explained in `20_silver.qmd`.
+
+### What each step reads, writes and checks
+
+Read from the header of each step file in `R/`, so this table is as current as the code.
+
+```{r}
+#| echo: false
+step_headers <- function(file) {
+  lines <- read_lines(file, n_max = 30)
+  field <- \(name) {                       # a field and its indented continuation lines
+    at <- str_which(lines, str_c("^# ", name, ":"))
+    if (!length(at)) return(NA_character_)
+    more <- at + seq_len(length(lines) - at)
+    more <- more[cumall(str_detect(lines[more], "^#\\s{4,}\\S") & !str_detect(lines[more], "^# \\w+:"))]
+    str_c(str_squish(str_remove(lines[c(at, more)], str_c("^# (", name, ":)?"))), collapse = " ")
+  }
+  tibble(step = str_match(lines[2], "^# (?:Step )?(\\d+) · ([^—]+)")[, 2:3] |> str_squish() |> str_flatten(" "),
+         reads = field("Reads"), writes = field("Writes"), checks = field("Checks"))
+}
+list.files(here::here("R"), pattern = "^[1-4]\\d_.*\\.R$", full.names = TRUE) |>
+  map(step_headers) |> list_rbind() |> filter(!is.na(reads)) |>
+  knitr::kable(format = "html", escape = TRUE, table.attr = 'class="table table-sm"') |>
+  str_replace_all(fixed("$"), "&#36;") |>   # cfg$paths: not the start of a formula
+  knitr::asis_output()
+```
 
 ## The commands
 
