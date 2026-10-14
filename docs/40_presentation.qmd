@@ -1,11 +1,12 @@
 ---
-title: "40–41 · Presentation: a linked offline report, and an app to explore"
+title: "40–42 · Presentation: a linked offline report, an app to explore, a models report"
 ---
 
 | step | code | run it |
 |---|---|---|
 | 40 dashboard | `dashboards/dashboard.qmd` (+ vendored `dashboards/R/dashboard.R`) | `Rscript scripts/40_dashboard.R` |
 | 41 explore | `apps/explore/explore.qmd`, logic in `R/41_explore.R` | `Rscript scripts/41_explore.R` |
+| 42 report | `dashboards/reports/models.qmd` | `Rscript scripts/42_report.R` |
 
 ```{r}
 #| include: false
@@ -120,3 +121,17 @@ tibble(measure = names(cfg$explore$measures), dplyr = unlist(cfg$explore$measure
 
 A new dimension is one line in `explore.dimensions` (or `explore.derived`, like `risk_band`); a new
 measure is one line in `explore.measures`, both in `config/domain.yml`.
+
+## The models report
+
+`dashboards/reports/models.qmd` puts the data-science steps in one self-contained HTML file to
+send: the model register, the churn model card (windows, metrics against the forest, calibration,
+gain, profit by threshold, strongest drivers), monitoring (AUC and score drift per snapshot),
+the segment profiles, the revenue forecast against its two baselines, the campaign effect with
+its placebo, and the risk per city with a map. It reads the saved models (`data/models/`) and the
+files the 3x scripts write (`data/_meta/`); a section whose model is not trained yet says which
+script to run.
+
+`Rscript scripts/42_report.R` renders it and checks it: every section present, every trained
+model reported, no entity id column in any table (only aggregates leave the lake), and the size
+budget `dashboard.max_html_mb`.

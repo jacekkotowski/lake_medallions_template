@@ -12,7 +12,7 @@ Every processing step has one number, used in `R/NN_<step>.R` (the code), `scrip
 (`10_source` + `10_source_<kind>`, `11_bronze`, `12_quality`), **2x** lake layers (`20_silver`, `21_gold`,
 `22_views`), **3x** data science (`30_model_base`, `31_segments`, …; trained by
 `scripts/3x_*.R`, applied to new snapshots by pipeline steps that are skipped until a model exists,
-saved in `data/models/`), **4x** presentation (`40_dashboard`, `41_explore`), **90** adapt.
+saved in `data/models/`), **4x** presentation (`40_dashboard`, `41_explore`, `42_report`), **90** adapt.
 A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, rows) or NULL
 (skipped); `config: pipeline.steps` lists which run, in order. A new source kind is one file
 `R/10_source_<kind>.R` defining `source_from_<kind>()`.

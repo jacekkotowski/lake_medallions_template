@@ -652,3 +652,22 @@ and easy to learn.
   = R, `explore_data()` on a simulated lake), a `testServer` run of the server chunk, and once in
   Chrome (drill by trend line, breadcrumb back to All, no console errors). Chrome reaches the app on
   `127.0.0.1`, not `localhost` (IPv6 first); `quarto_serve` listens on IPv4 only.
+
+## 2026-10-14 — Cleanup phase 7b: the models report (step 42)
+* **`dashboards/reports/models.qmd`**, a static, self-contained HTML report of steps 31–36: model
+  register, churn model card and diagnostics (calibration, gain, profit by threshold, bootstrap
+  drivers), monitoring, segment profiles, revenue against its baselines, the campaign effect and a
+  map of risk per city. It only *reads* what the 3x scripts saved (`data/models/*.rds`,
+  `data/_meta/*.csv`) and the lake's views; it trains nothing. A missing model gives a sentence
+  naming the script to run, not an error, so the report renders on a lake without models.
+* **Numbered 42** (presentation stage), next to 40 dashboard and 41 explore; no `R/42_*.R` file:
+  the report is plain ggplot2 + kable over existing functions (`calibration_bins()`,
+  `gain_curve()`, `locations_summary()`, `locations_map()`). The plan's `scripts/12_present.R`
+  name came from the old numbering.
+* **`scripts/42_report.R` checks the file**, like `40_dashboard.R` does: render succeeds, every
+  `##` section of the .qmd is in the HTML, no "not available" sentence for a model that exists, no
+  entity column in any table (aggregates only in a file that is emailed), size under
+  `dashboard.max_html_mb` (1.7 MB on the real lake, leaflet included).
+* ggplot2 and leaflet are already approved for dashboards and step 36; no new dependency.
+* Helpers in a knitr document must not shadow base functions knitr calls: a helper named
+  `missing()` broke the render (knitr calls `missing(options)`).

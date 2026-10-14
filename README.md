@@ -47,6 +47,8 @@ Rscript scripts/32_churn.R           # calibrated churn model (glmnet, random fo
 Rscript scripts/33_revenue.R         # next-30-day revenue (glmnet vs forest vs "same as last month")
 Rscript scripts/34_scores.R          # score every snapshot (p_churn, contact, reasons) + monitoring
 Rscript scripts/35_campaign.R [c06]  # event study: did a campaign change behaviour, for whom?
+Rscript scripts/36_locations.R       # customers, risk and revenue per store and city, a map
+Rscript scripts/42_report.R          # dashboards/reports/models.html: every model in one file, verified
 ```
 
 Once a model is trained, its pipeline step (`segments`, `revenue`, `scores`) runs in every daily run too.
@@ -91,7 +93,7 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `sql/` | one file: the simulator (deterministic, DuckDB `hash()`); every layer is dbplyr |
 | `scripts/` | `00_install.R`; one script per step (`11_bronze.R` … `41_explore.R`); `run_rebuild.R`, `run_daily.R`, `run_tests.R` |
 | `tests/testthat/` | 142 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
-| `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
+| `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file; `reports/models.qmd`, the static models report (model card, diagnostics, monitoring, segments, revenue, campaign effect, map) |
 | `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): pick and order the dimensions (tier, segment, risk band, city, store...), click a bar or a trend line to go a level down, a breadcrumb to go back, lasso customers to compare them with the rest; dimensions, measures and axes in `explore:` of `config/domain.yml`. Run `Rscript scripts/41_explore.R` |
 | `docs/` | the teaching site, one page per step: Ingestion, Silver, Gold, Presentation, Adapt & grow |
 | `archive/shaper/` | archived, self-contained: Shaper (SQL-file BI server) in Docker over the same views. Works; see its README |

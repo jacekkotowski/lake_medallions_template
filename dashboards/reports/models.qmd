@@ -1,0 +1,204 @@
+---
+title: "Models report"
+subtitle: "What the models learned, how they hold up, and where the risk is"
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-location: left
+    page-layout: full
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| include: false
+# models.qmd — step 42: a static report of the data-science steps, to send as one file. It reads
+# the trained models (data/models/*.rds), the files the 3x scripts wrote (data/_meta/*.csv) and
+# the lake's views; a section whose model or file is missing says so instead of failing.
+# Inputs:    data/models/{churn,revenue,segments}.rds, data/_meta/{models,monitoring,
+#            campaign_effects}.csv, the lake (views scores, revenue, features, locations)
+# Outputs:   dashboards/reports/models.html (self-contained; map tiles load online)
+# Called by: scripts/42_report.R (renders and checks it)
+source(here::here("R", "setup.R"), encoding = "UTF-8")
+library(ggplot2)
+theme_set(theme_minimal(base_size = 12))
+options(knitr.kable.NA = "–")
+
+con <- db_connect(cfg)
+views_register(con, cfg)
+churn <- model_load(cfg, "churn")
+revenue <- model_load(cfg, "revenue")
+segments <- model_load(cfg, "segments")
+meta <- \(file) { path <- file.path(cfg$paths$meta, file); if (file.exists(path)) read_csv(path, show_col_types = FALSE) }
+not_yet <- \(what, how) cat(glue("*{what} is not available yet: run `{how}`.*\n\n"))
+show_table <- \(x, digits = 3) knitr::kable(x, digits = digits, format.args = list(big.mark = " "))
+latest <- tbl(con, "features") |> summarise(s = max(snapshot_date, na.rm = TRUE)) |> pull(s)
+```
+
+Lake period **`r format(cfg$period$start)` – `r format(cfg$period$end)`**, latest snapshot
+**`r format(latest)`**, report built `r format(Sys.time(), "%Y-%m-%d %H:%M")`.
+
+## Model register
+
+```{r}
+#| results: asis
+register <- meta("models.csv")
+if (is.null(register)) not_yet("The model register", "Rscript scripts/32_churn.R") else
+  register |> slice_max(trained_at, n = 1, by = name) |> select(name, trained_at) |>
+  left_join(tibble(name = c("segments", "churn", "revenue"),
+                   what = c("behaviour segments (k-means, step 31)", "churn in the next 30 days (glmnet, step 32)",
+                            "revenue in the next 30 days (glmnet on log, step 33)")), by = "name") |>
+  table() |> print()
+```
+
+## Churn model
+
+```{r}
+#| results: asis
+if (is.null(churn)) not_yet("The churn model", "Rscript scripts/32_churn.R") else {
+  cat(glue("Label `{churn$label}`; training rate {round(100 * churn$train_rate, 1)}%; penalty ",
+           "{signif(churn$best$penalty, 2)}, mixture {churn$best$mixture}; contact threshold ",
+           "{churn$threshold}.\n\n"))
+  churn$windows |> show_table() |> print()
+  bind_rows(mutate(churn$metrics, model = "glmnet"), mutate(churn$forest, set = "holdout", model = "forest (to beat)")) |>
+    select(model, set, n, rate, mean_predicted, auc, brier_skill, cal_intercept, cal_slope) |> show_table() |> print()
+}
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 3.6
+if (!is.null(churn)) {
+  hold <- filter(churn$scored, set == "holdout")
+  bins <- calibration_bins(hold$p, hold$y) |> mutate(panel = "calibration (holdout)")
+  gain <- gain_curve(hold$p, hold$y) |> mutate(panel = "cumulative gain (holdout)")
+  patch <- bind_rows(
+    transmute(bins, panel, x = predicted, y = observed, lo = pmax(observed - 2 * se, 0), hi = observed + 2 * se),
+    transmute(gain, panel, x = population_share, y = captured, lo = NA, hi = NA))
+  ggplot(patch, aes(x, y)) +
+    geom_abline(linetype = "dashed", colour = "grey60") +
+    geom_line(data = \(d) filter(d, str_detect(panel, "gain")), colour = "#2c7fb8", linewidth = 1) +
+    geom_pointrange(data = \(d) filter(d, str_detect(panel, "calibration")), aes(ymin = lo, ymax = hi), colour = "#2c7fb8") +
+    facet_wrap(~panel, scales = "free") + labs(x = NULL, y = NULL)
+}
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 3.4
+if (!is.null(churn)) {
+  churn$profit |> pivot_longer(c(expected, realised), names_to = "profit") |>
+    ggplot(aes(threshold, value, colour = profit)) + geom_line(linewidth = 1) +
+    geom_vline(xintercept = churn$threshold, linetype = "dashed") +
+    labs(title = "Profit of contacting everyone above a threshold (holdout)", x = "threshold on p_churn", y = NULL)
+}
+```
+
+```{r}
+#| results: asis
+if (!is.null(churn)) {
+  cat("Strongest drivers (bootstrap median of the standardised coefficient, 90% interval):\n\n")
+  churn$bootstrap |> filter(same_sign == 1) |> slice_max(abs(median), n = 12) |>
+    select(term, median, lower, upper, selected) |> show_table() |> print()
+}
+```
+
+## Monitoring
+
+```{r}
+#| results: asis
+monitor <- meta("monitoring.csv")
+if (is.null(monitor)) not_yet("Monitoring", "Rscript scripts/34_scores.R") else {
+  d <- cfg$models$scores$drift
+  last <- slice_max(monitor, snapshot_date, n = 1)
+  cat(glue("Latest snapshot {last$snapshot_date}: status **{last$status}** (score PSI {round(last$score_psi, 3)}; ",
+           "most drifted feature `{last$feature}`, PSI {round(last$feature_psi, 3)}). Watch above {d$watch}, ",
+           "retrain above {d$act}. AUC appears once the 30-day label is observed.\n\n"))
+  count(monitor, status) |> show_table() |> print()
+}
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 3.4
+if (!is.null(monitor)) {
+  monitor |> select(snapshot_date, auc, score_psi) |> pivot_longer(-snapshot_date) |> filter(!is.na(value)) |>
+    ggplot(aes(snapshot_date, value)) + geom_line(colour = "#2c7fb8") + geom_point(size = 0.8, colour = "#2c7fb8") +
+    geom_hline(data = tibble(name = "score_psi", y = c(d$watch, d$act)), aes(yintercept = y), linetype = "dashed", colour = "grey50") +
+    facet_wrap(~name, scales = "free_y") + labs(x = NULL, y = NULL)
+}
+```
+
+## Behaviour segments
+
+```{r}
+#| results: asis
+if (is.null(segments)) not_yet("The segments model", "Rscript scripts/31_segments.R") else {
+  cat(glue("k = {segments$k} segments, trained on {format(segments$reference[1])} – {format(segments$reference[2])}. ",
+           "Profiles are standardised means (0 = average customer).\n\n"))
+  segments$profile |> select(-cluster) |> show_table(2) |> print()
+}
+```
+
+## Revenue forecast
+
+```{r}
+#| results: asis
+if (is.null(revenue)) not_yet("The revenue model", "Rscript scripts/33_revenue.R") else {
+  cat(glue("Label `{revenue$label}`; smearing factor {round(revenue$smearing, 2)} (back from log to money). ",
+           "The model has to beat the forest and the naive baseline on the holdout.\n\n"))
+  revenue$metrics |> filter(set == "holdout") |> select(-set) |> arrange(desc(rsq)) |> show_table() |> print()
+}
+```
+
+## Campaign effect
+
+```{r}
+#| results: asis
+effects <- meta("campaign_effects.csv")
+if (is.null(effects)) not_yet("The campaign study", "Rscript scripts/35_campaign.R") else
+  cat(glue("Campaign `{effects$moment_id[1]}`: difference in differences per entity and day against those not ",
+           "contacted, with a bootstrap 95% interval. *Placebo* should be about 0 (parallel trends).\n\n"))
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 4
+if (!is.null(effects)) {
+  effects |>
+    mutate(window = factor(window, c("placebo", "action", "post"))) |>
+    ggplot(aes(effect, window, colour = comparison)) +
+    geom_vline(xintercept = 0, colour = "grey60") +
+    geom_pointrange(aes(xmin = lower, xmax = upper), position = position_dodge(width = 0.5)) +
+    facet_wrap(~kpi, scales = "free_x") + labs(x = "effect per entity and day", y = NULL) +
+    theme(legend.position = "bottom")
+}
+```
+
+## Where the risk is
+
+```{r}
+#| results: asis
+has_stores <- DBI::dbExistsTable(con, "locations")
+if (!has_stores) not_yet("The store list", "set locations_file in config/domain.yml") else {
+  cities <- locations_summary(con, cfg, "city", latest)
+  cat(glue("Snapshot {format(latest)}; bubble area = customers, colour = ",
+           "{if ('mean_p_churn' %in% names(cities)) 'mean churn score' else 'active share'}.\n\n"))
+  cities |> select(-snapshot_date, -lat, -lon) |> show_table() |> print()
+}
+```
+
+```{r}
+if (has_stores) {
+  stores <- locations_summary(con, cfg, "store", latest)
+  locations_map(stores, if ("mean_p_churn" %in% names(stores)) "mean_p_churn" else "active_share")
+}
+```
+
+```{r}
+#| include: false
+DBI::dbDisconnect(con)
+```
