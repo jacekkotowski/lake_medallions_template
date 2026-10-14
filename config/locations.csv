@@ -1,0 +1,9 @@
+store_id,store_name,city,lat,lon,sim_weight,sim_activity
+s01,Warsaw Centre,Warsaw,52.2297,21.0122,0.22,1.00
+s02,Warsaw Mokotow,Warsaw,52.1935,21.0352,0.13,1.05
+s03,Krakow Old Town,Krakow,50.0614,19.9366,0.15,1.10
+s04,Wroclaw Market,Wroclaw,51.1100,17.0300,0.12,0.95
+s05,Poznan Station,Poznan,52.4064,16.9252,0.10,1.00
+s06,Gdansk Harbour,Gdansk,54.3520,18.6466,0.11,0.90
+s07,Lodz Piotrkowska,Lodz,51.7592,19.4560,0.09,0.80
+s08,Katowice Square,Katowice,50.2649,19.0238,0.08,0.85

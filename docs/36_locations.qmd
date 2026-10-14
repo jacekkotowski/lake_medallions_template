@@ -1,0 +1,130 @@
+---
+title: "36 · Locations: where are the customers, and where is the risk?"
+---
+
+| step | code | run it |
+|---|---|---|
+| 36 locations | `R/36_locations.R`, stores in `config/locations.csv`, the `store` feature in `config/features.csv` | `Rscript scripts/36_locations.R` |
+
+```{r}
+#| include: false
+source("_common.R")
+demo <- demo_lake()
+models_attach()
+churn_train(demo$con, demo$cfg)
+revenue_train(demo$con, demo$cfg)
+run_steps(demo$cfg, spec, c("revenue", "scores"))
+views_register(demo$con, demo$cfg)
+stores <- locations_summary(demo$con, demo$cfg, "store")
+cities <- locations_summary(demo$con, demo$cfg, "city")
+latest <- max(stores$snapshot_date)
+```
+
+Every event of a customer's own carries the store it belongs to (`store_id` in bronze; our
+campaign contacts have none). Silver keeps the store of each day's last such event
+(`store_eod`), and gold turns it into one feature: **`store`, the store of the customer's last own
+action** on the snapshot date. In the simulator each customer has a home store and does
+`r scales::percent(1 - demo$cfg$simulator$away_share)` of their actions there.
+
+That one feature makes every lake measure available per place. `locations_summary()` joins the
+features to the `locations` view and, when their steps have run, to the churn scores (step 34)
+and the revenue forecast (step 33).
+
+## 1. The stores
+
+```{r}
+locations_sf(demo$con) |>
+  sf::st_drop_geometry() |>
+  select(store_id, store_name, city, lat, lon, nearest_km) |>
+  knitr::kable(digits = c(0, 0, 0, 3, 3, 0))
+```
+
+`locations_sf()` turns the stores into `sf` points. `nearest_km` is the great-circle distance to
+the nearest other store, a first spatial fact (two Warsaw stores share customers; Gdansk has no
+neighbour).
+
+## 2. The map
+
+Each bubble is a store, its area the number of customers on `r latest`, its colour the mean
+churn probability. Click a bubble for every measure. The tiles load from CARTO / OpenStreetMap
+when the page is opened.
+
+```{r}
+locations_map(filter(stores, snapshot_date == latest), measure = "mean_p_churn")
+```
+
+The same numbers without tiles (works offline and in print):
+
+```{r}
+#| fig-height: 5
+filter(stores, snapshot_date == latest) |>
+  ggplot(aes(lon, lat)) +
+  geom_point(aes(size = customers, fill = mean_p_churn), shape = 21, colour = "white", stroke = 0.8) +
+  geom_text(aes(label = store_name, vjust = if_else(duplicated(city), 2.8, -1.6)), size = 3, colour = "grey30") +   # a city's second store: label below
+  scale_size_area(max_size = 14) +
+  guides(size = guide_legend(override.aes = list(fill = "grey70"))) +
+  scale_fill_distiller(palette = "YlOrRd", direction = 1, labels = scales::percent) +
+  coord_quickmap(clip = "off") +
+  labs(x = NULL, y = NULL, fill = "mean p(churn)", size = "customers") +
+  theme(axis.text = element_blank(), panel.grid = element_blank())
+```
+
+## 3. Trends per city
+
+Every measure exists for every snapshot, so each place has a history:
+
+```{r}
+#| fig-height: 4
+cities |>
+  ggplot(aes(snapshot_date, mean_p_churn, colour = city)) +
+  geom_line() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "mean churn probability", colour = NULL,
+       subtitle = "Each city's customers on each snapshot (scores from step 34)")
+```
+
+```{r}
+#| fig-height: 4
+cities |>
+  ggplot(aes(snapshot_date, active_share, colour = city)) +
+  geom_line() +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "share active in the last 30 days", colour = NULL)
+```
+
+```{r}
+#| include: false
+truth <- read_csv(demo$cfg$locations_file, show_col_types = FALSE) |>
+  inner_join(summarise(stores, active_share = mean(active_share), .by = store_id), by = "store_id")
+r <- cor(truth$sim_activity, truth$active_share)
+```
+
+The simulator gives each store an activity level (`sim_activity` in `locations.csv`, 0.80 to
+1.10). Over the year the stores' mean active share correlates with it at r =
+`r round(r, 2)`. With a few dozen to a few hundred customers per store, differences of 10–20% are
+easy to lose in chance variation: a map shows *where* to look, not *why*. Before acting on a
+place, compare its trend with its own past and check how many customers stand behind it.
+
+## 4. Where is the value at risk?
+
+`revenue_at_risk` = the sum over customers of p(churn) × predicted revenue for the next 30 days:
+money the model expects to lose if nothing is done. It is small next to the predicted revenue
+for the same reason step 32's economics value customers at their lifetime pace: the customers
+most likely to leave have usually stopped buying already, so the revenue forecast for them is
+near 0. The month's revenue mostly sits with customers who are staying. A contact
+campaign wins back future value (lifetime pace), not next month's.
+
+```{r}
+filter(cities, snapshot_date == latest) |>
+  select(city, customers, active_share, mean_p_churn, predicted_revenue, revenue_at_risk, to_contact) |>
+  arrange(desc(revenue_at_risk)) |>
+  knitr::kable(digits = c(0, 0, 3, 3, 0, 0, 0), format.args = list(big.mark = " "))
+```
+
+## Adapt
+
+- Other places: another `locations.csv` with `store_id, store_name, city, lat, lon` (the `sim_*`
+  columns are only the simulator's), and a feature naming each entity's `store_id`.
+- Other measures: `locations_measures()`, one dplyr expression each.
+- Another level (region, country): one more column in `locations.csv` and one more `level` in
+  `locations_summary()`.

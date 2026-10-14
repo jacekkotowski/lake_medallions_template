@@ -54,6 +54,8 @@ simulator:                 # deterministic: every draw is hash(customer, day, na
   duplicate_share: 0.01          # share of events delivered twice (silver must deduplicate)
   dirty_amount_share: 0.01       # share of purchases with a NULL or negative amount (silver cleans)
   channels: {web: 0.45, app: 0.40, store: 0.15}   # customer event channels; contacts use email
+  away_share: 0.05               # share of customer events at another store than the home store
+                                 # (stores, their sizes and activity: config/locations.csv)
   profiles:   # assigned by customer index modulo 5, in this order
     # p_active: daily activity probability (Mon–Thu); p_weekend: Fri–Sun; extra_events: max extra
     # events on an active day; p_buy: purchase probability on an active day; basket: mean amount;

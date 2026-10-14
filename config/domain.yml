@@ -11,6 +11,8 @@ entity: customer_id        # the id of what is analysed: one silver row per enti
 tiers: [basic, plus, premium]    # the ranked category, ordered low -> high; rank = position (1 = lowest)
 
 calendar_file: config/calendar.csv   # planned moments: campaigns, holidays, seasons
+locations_file: config/locations.csv # stores: id, name, city, coordinates (step 36; sim_* columns
+                                     # are the simulator's: share of customers, activity level)
 
 silver:                    # step 20: what one entity's events on one day add up to (R/20_silver.R).
                            # Every condition is a dplyr expression on one event (or, in flags, on
@@ -31,8 +33,9 @@ silver:                    # step 20: what one entity's events on one day add up
     refund_amount: {column: amount, where: "event_type == 'refund'"}
   distinct:                # name: distinct values of a column over some events
     n_channels:    {column: channel, where: "event_type != 'campaign_contact'"}
-  last:                    # name: a column's value on the day's last event (state at end of day)
+  last:                    # name: a column's value on the day's last event that has one (state at end of day)
     tier_eod: tier
+    store_eod: store_id    # NULL on a day with only our contacts
   ranks:                   # name: position of a `last` value in `tiers` (1 = lowest)
     tier_rank_eod: tier_eod
   flags:                   # name: 1 when the day's totals meet the condition, else 0
@@ -121,3 +124,4 @@ features:                  # step 21: one row per behavioural feature in the spe
     category:  Where are they on the tier ladder, and since when?
     marketing: How do they react to our marketing?
     moments:   What is happening on the calendar?
+    location:  Where do they shop?

@@ -23,8 +23,9 @@ A lake step is `step_<name>(ctx, date_from, date_to)` returning tibble(date, row
 | every path, date, threshold, setting (the machinery) | `config/config.yml` (loaded into `cfg` by `R/setup.R`) |
 | what is analysed: entity, tiers, what events mean (`silver:`), the feature spec | `config/domain.yml` (merged into `cfg`; code reads `cfg$entity`, never `customer_id`) |
 | which steps run, in which order | `config: pipeline.steps` (`R/00_pipeline.R`) |
-| behavioural features (one row each, in 9 groups) | `config/features.csv` |
+| behavioural features (one row each, in 10 groups) | `config/features.csv` |
 | marketing moments (campaigns, holidays, seasons) | `config/calendar.csv` |
+| stores and their coordinates (step 36, the map) | `config/locations.csv` |
 | dataset shapes + column meanings (hard checks: a violation stops the run) | `config/contracts/*.yml` |
 | data-quality checks per day (soft: they warn) | `config: quality.checks` (step 12, view `quality`) |
 | the one SQL file left: the simulator (rule 7) | `sql/simulator_events.sql` |

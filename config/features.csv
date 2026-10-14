@@ -40,3 +40,4 @@ in_campaign,moments,moment_active,,,moment_type == 'campaign',,1 when a campaign
 days_since_campaign_start,moments,days_since_moment,,,moment_type == 'campaign',,Days since the most recent campaign started
 days_to_next_campaign,moments,days_to_moment,,,moment_type == 'campaign',,Days until the next planned campaign starts (planned dates are known in advance)
 in_holiday_or_season,moments,moment_active,,,"moment_type %in% c('holiday', 'season')",,1 when a holiday or a season is on
+store,location,last_value,store_eod,,!is.na(store_eod),,The store of the last day with an own action (config/locations.csv)

@@ -603,3 +603,33 @@ and easy to learn.
 * **Test lake:** 200 customers detect no effect reliably at the default boost, so `test-campaign.R`
   raises `response_boost` to 3 and `p_response` to 0.5 for its lake; it checks groups against the
   events, the scaffold by hand, the effect, the placebo, and reproducibility.
+
+## 2026-10-14 — Cleanup phase 6f: locations (step 36)
+* **The simulator gains stores.** `config/locations.csv` (store_id, store_name, city, lat, lon) lists
+  8 stores in 7 Polish cities; its `sim_weight` (share of customers) and `sim_activity` (scales a
+  store's customers' activity) columns are read by the simulator only. Each customer draws a home
+  store with `hash()` (rule 7); `away_share` (0.05, `config.yml`) of its own events happen at
+  another store. Our `campaign_contact` events carry no store (NULL).
+* **A new event column, `store_id`,** in the `events` contract (nullable) and, through silver
+  `last: store_eod` (the store of the day's last event that has one), in `customer_day`. A day with
+  only our contact has a NULL `store_eod`.
+* **Feature `store`** (a tenth group, `location`): `last_value` of `store_eod` over non-NULL days, so
+  a contact-only day never moves a customer. A text feature, like `engagement_segment`, so the
+  hand-computed numeric test excludes it and a test of its own checks the fixture (101 s01, 102
+  moved to s03, 103 stays s02 after a contact-only day).
+* **Golden outputs regenerated** (`tests/make_golden.R`): the fixture CSV and both lakes now have
+  `store_id`; the simulator draws one more hash per customer and per event, so simulated
+  customer_day, features and labels shift slightly. An intended change, as this entry records.
+* **Step 36 is an analysis, not a pipeline step** (like step 35): `R/36_locations.R` joins the view
+  `locations` (registered by `views_register()` when `locations_file` is set) to the `store`
+  feature and summarises each store or city and snapshot: customers, active share, revenue, and
+  mean churn score, number to contact, predicted revenue and revenue at risk when steps 34 and 33
+  have run (`locations_measures()` checks what the lake holds). `scripts/36_locations.R` writes
+  `data/_meta/locations.csv`; `locations_map()` draws a leaflet bubble map via `sf`. Ported and
+  cleaned from RD_churn 06_location_map.
+* **Dependencies:** sf and leaflet were approved in the phase 6 entry; `renv.lock` now pins them
+  and their dependencies (classInt, e1071, s2, units, wk, terra, raster, sp, leaflet.providers, png,
+  proxy), plus ranger, which step 33 used but had not been snapshotted.
+* **Docs fix found on the way:** `docs/21_gold.qmd` still called `gold_daily()` without its
+  `entity` argument (added in ab6e8e7); `freeze: auto` had hidden the failure until the page
+  re-rendered.

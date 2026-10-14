@@ -13,6 +13,7 @@ columns:
   channel:     {type: VARCHAR,   allowed: [web, app, store, email], description: "Where it happened; campaign contacts go out by email"}
   tier:        {type: VARCHAR,   description: "The customer's tier at event time (config: tiers, ordered low to high)"}
   campaign_id: {type: VARCHAR,   description: "For campaign events, the moment_id in config/calendar.csv"}
+  store_id:    {type: VARCHAR,   description: "The store the event belongs to (config/locations.csv); NULL for our campaign contacts"}
   _batch_id:   {type: VARCHAR,   nullable: false, description: "Delivery the row arrived in; also the file name prefix"}
   _ingest_ts:  {type: TIMESTAMP, nullable: false, description: "When the delivery was ingested"}
   _source:     {type: VARCHAR,   nullable: false, description: "source.kind that produced the row (any R/10_source_<kind>.R)"}

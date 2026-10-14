@@ -33,6 +33,7 @@ cfg_load <- function(path = here::here("config", "config.yml")) {
   cfg <- utils::modifyList(cfg, yaml::read_yaml(abs_path(cfg$domain_file)))   # entity, tiers, silver, features
   cfg$paths <- map(cfg$paths, abs_path)
   cfg$calendar_file <- abs_path(cfg$calendar_file)
+  cfg$locations_file <- abs_path(cfg$locations_file)
   cfg$features$spec_file <- abs_path(cfg$features$spec_file)
   cfg$period$start <- as.Date(cfg$period$start)
   cfg$period$end <- if (is.null(cfg$period$end)) Sys.Date() - 1 else as.Date(cfg$period$end)

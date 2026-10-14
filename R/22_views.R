@@ -53,13 +53,15 @@ views_register <- function(con, cfg) {
   tiers <- unlist(cfg$tiers)
   view_create(con, "calendar", gold_calendar(con, cfg))
   view_create(con, "tiers", copy_inline(con, tibble(tier_rank = seq_along(tiers), tier = tiers)))   # rank -> name
+  if (!is.null(cfg$locations_file)) view_create(con, "locations", tbl(con, sql(glue_sql(   # stores (step 36)
+    "SELECT * FROM read_csv({cfg$locations_file}, header = true)", .con = con))))
   view_create(con, "feature_catalog", tbl(con, sql(glue_sql(
     "SELECT * FROM read_csv({file.path(cfg$paths$meta, 'feature_catalog.csv')}, header = true)", .con = con))))
   view_create(con, "runs", tbl(con, sql(str_c("SELECT * FROM ", run_log_source(con, cfg)))))
   view_create(con, "labels", views_labels(con, cfg))
   view_create(con, "training_table",   # what was known on S, next to what happened afterwards
               inner_join(tbl(con, "features"), tbl(con, "labels"), by = c("snapshot_date", cfg$entity)))
-  invisible(c(lake$view, "calendar", "tiers", "feature_catalog", "runs", "labels", "training_table"))
+  invisible(c(lake$view, "calendar", "tiers", if (!is.null(cfg$locations_file)) "locations", "feature_catalog", "runs", "labels", "training_table"))
 }
 
 #' Create or replace a view from a lazy table
@@ -109,7 +111,7 @@ views_labels <- function(con, cfg) {
 #' @param con DBI connection with the views registered
 #' @return tibble(view, rows, columns)
 views_summary <- function(con) {
-  views <- c(views_lake()$view, "calendar", "tiers", "feature_catalog", "runs", "labels", "training_table")
+  views <- c(views_lake()$view, "calendar", "tiers", "locations", "feature_catalog", "runs", "labels", "training_table")
   tibble(view = intersect(views, DBI::dbListTables(con))) |>
     mutate(rows = map_dbl(view, \(v) tbl(con, v) |> count() |> pull(n)),
            columns = map_int(view, \(v) length(colnames(tbl(con, v)))))

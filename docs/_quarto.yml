@@ -23,6 +23,7 @@ website:
           - 33_revenue.qmd
           - 34_scores.qmd
           - 35_campaign.qmd
+          - 36_locations.qmd
       - section: "4x · Presentation"
         contents:
           - 40_presentation.qmd

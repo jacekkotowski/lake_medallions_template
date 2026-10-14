@@ -34,3 +34,5 @@ apps/**/.quarto/
 archive/shaper/init.sql
 archive/shaper/shaper.html
 archive/shaper/shaper_files/
+.Rproj.user
+.Rproj.user

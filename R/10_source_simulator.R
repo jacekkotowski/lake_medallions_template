@@ -1,6 +1,6 @@
 # =============================================================================
 # Step 10 · source: simulator — synthetic, deterministic events for learning and testing.
-# Reads:   config simulator.*, tiers, calendar_file; sql/simulator_events.sql
+# Reads:   config simulator.*, tiers, calendar_file, locations_file; sql/simulator_events.sql
 # Writes:  nothing; returns SQL producing the source columns of config/contracts/events.yml
 # Config:  source.kind: simulator; simulator.* (customers, profiles, shares of dirty data)
 # Adapt:   new behaviour to simulate = sql/simulator_events.sql (the one SQL file that stays SQL:
@@ -34,5 +34,5 @@ source_from_simulator <- function(con, cfg, date_from, date_to) {
     refund_share = sim$refund_share, support_share = sim$support_share,
     duplicate_share = sim$duplicate_share, dirty_amount_share = sim$dirty_amount_share,
     web_share = sim$channels$web, app_share = sim$channels$app,
-    calendar_file = cfg$calendar_file)
+    calendar_file = cfg$calendar_file, locations_file = cfg$locations_file, away_share = sim$away_share)
 }

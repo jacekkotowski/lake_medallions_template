@@ -69,7 +69,7 @@ expected_0119 <- tribble(
 test_that("every feature of snapshot 2025-01-19 matches the hand-computed value", {
   cfg <- fixture_cfg(); con <- test_con(cfg)
   build_fixture_gold(cfg, con)
-  numeric_features <- setdiff(spec$name, "engagement_segment")   # the one text feature, tested below
+  numeric_features <- setdiff(spec$name, c("engagement_segment", "store"))   # the text features, tested below
   actual <- gold_rows(con, cfg) |>
     filter(snapshot_date == as.Date("2025-01-19")) |>
     select(customer_id, all_of(numeric_features)) |>
@@ -78,6 +78,15 @@ test_that("every feature of snapshot 2025-01-19 matches the hand-computed value"
 
   expect_equal(actual$name, numeric_features)            # every spec feature, in spec order
   expect_equal(actual, expected_0119, tolerance = 1e-9)
+})
+
+test_that("the store is the last store a customer acted at; a contact-only day does not count", {
+  cfg <- fixture_cfg(); con <- test_con(cfg)
+  build_fixture_gold(cfg, con)
+  stores <- gold_rows(con, cfg) |> filter(snapshot_date == as.Date("2025-01-19")) |>
+    arrange(customer_id) |> pull(store)
+  # 101: always s01; 102: s01, then s03 on 01-15; 103: s02 on 01-04, then only our contact on 01-15
+  expect_equal(stores, c("s01", "s03", "s02"))
 })
 
 test_that("a categorical derived feature follows its CASE rule (checked against R on a simulated lake)", {

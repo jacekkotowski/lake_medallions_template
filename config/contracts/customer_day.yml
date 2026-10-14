@@ -17,6 +17,7 @@ columns:
   refund_amount:         {type: DOUBLE,  nullable: false, min: 0, description: "Sum of valid refund amounts"}
   n_channels:            {type: BIGINT,  nullable: false, min: 0, description: "Distinct channels of the customer's own actions"}
   tier_eod:              {type: VARCHAR, nullable: false, description: "Tier at end of day: the tier of the day's last event"}
+  store_eod:             {type: VARCHAR, nullable: true,  description: "Store of the day's last event that has one (config/locations.csv); NULL on a day with only our contacts"}
   tier_rank_eod:         {type: INTEGER, nullable: false, min: 1, description: "Position of tier_eod in config tiers (1 = lowest); NULL would mean an unknown tier"}
   is_active:             {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when the customer did anything (n_events > 0)"}
   is_high_intensity_day: {type: INTEGER, nullable: false, allowed: [0, 1], description: "1 when n_events reaches the limit in config silver.flags (4)"}

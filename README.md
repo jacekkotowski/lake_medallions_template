@@ -1,7 +1,7 @@
 # Lake medallions — a template for behavioural features
 
 A small, complete, teachable template that turns an **event stream** into **one row per
-customer per date**: behaviour up to that date, grouped into nine kinds of features, and honest
+customer per date**: behaviour up to that date, grouped into ten kinds of features, and honest
 labels for what happened afterwards. Plain R + DuckDB + Parquet, no server, no cloud. Every step is
 tidyverse code (dplyr pipelines that dbplyr runs in DuckDB), the business rules are dplyr
 expressions in config, and a test suite proves the important properties.
@@ -58,7 +58,7 @@ views_register(con, cfg)
 tbl(con, "training_table") |> filter(label_30d_observed == 1) |> count(engagement_segment, churned_30d)
 ```
 
-## The behavioural layer: 47 features in nine groups
+## The behavioural layer: 48 features in ten groups
 
 Every feature is one row of `config/features.csv`, compiled to one SQL aggregate over the
 customer's days **up to the snapshot date only** (a test proves nothing later leaks in).
@@ -74,6 +74,7 @@ customer's days **up to the snapshot date only** (a test proves nothing later le
 | category | where on the tier ladder, since when? | `tier_rank`, `days_since_tier_upgrade`, `active_days_since_tier_change` |
 | marketing | how do they react to our actions? | `days_since_last_response`, `response_rate_lifetime` |
 | moments | what is on the calendar? | `in_campaign`, `days_to_next_campaign` |
+| location | where do they shop? | `store` (stores in `config/locations.csv`) |
 
 Labels (`churned_{h}d`, `revenue_next_{h}d`) are views with an explicit `label_{h}d_observed`
 flag. They are NULL, never 0, until the horizon has passed.

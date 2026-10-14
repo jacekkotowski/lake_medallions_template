@@ -3,7 +3,8 @@
 -- Deterministic: every "random" choice is draw(key1, key2, 'name'), a hash mapped to [0, 1) (macro
 -- created in R/10_source_simulator.R). The same config always yields the same rows, and generating one day alone
 -- gives exactly the rows that day has inside a longer range — which daily runs rely on.
--- Story: customers join over the first months and follow one of five profiles; they move between
+-- Story: customers join over the first months, belong to a home store and follow one of five
+-- profiles (a store's sim_activity scales how active its customers are); they move between
 -- tiers; when a campaign starts we contact some of them and some respond (and are more active
 -- afterwards); churners stop for good. The data is deliberately a little dirty — duplicate
 -- deliveries and broken amounts — so silver has real work to do.
@@ -11,18 +12,26 @@
 -- Placeholders: date_from, date_to, period_start, n_customers, n_profiles, first_customer_id,
 --   join_window_days, churn_min, churn_max, tier_change_share, tiers, contact_share, response_boost,
 --   holiday_effect, season_effect, refund_share, support_share, duplicate_share,
---   dirty_amount_share, web_share, app_share, calendar_file
+--   dirty_amount_share, web_share, app_share, calendar_file, locations_file, away_share
 -- =============================================================================
 WITH calendar AS (                    -- marketing moments: campaigns, holidays, seasons
     SELECT * FROM read_csv({calendar_file}, header = true,
                            types = {{'start_date': 'DATE', 'end_date': 'DATE'}})
 ),
-customers AS (                        -- who exists, since when, with which profile
+stores AS (                           -- the stores, each owning a slice [cum_from, cum_to) of [0, 1) by sim_weight
+    SELECT store_id, sim_activity,
+           (sum(sim_weight) OVER (ORDER BY store_id) - sim_weight) / sum(sim_weight) OVER () AS cum_from,
+           sum(sim_weight) OVER (ORDER BY store_id) / sum(sim_weight) OVER ()                AS cum_to
+    FROM read_csv({locations_file}, header = true)
+),
+customers AS (                        -- who exists, since when, with which profile and home store
     SELECT {first_customer_id} + i                                                        AS customer_id,
            p.*,
-           {period_start}::DATE + CAST(floor(draw(i, 0, 'join') * {join_window_days}) AS INTEGER) AS join_date
+           {period_start}::DATE + CAST(floor(draw(i, 0, 'join') * {join_window_days}) AS INTEGER) AS join_date,
+           s.store_id AS home_store, s.sim_activity
     FROM range({n_customers}) r(i)
     JOIN sim_profiles p ON p.profile_no = i % {n_profiles}
+    JOIN stores s ON draw(i, 0, 'store') >= s.cum_from AND draw(i, 0, 'store') < s.cum_to
 ),
 lifetimes AS (                        -- churners stop being active for good after a random lifetime
     SELECT *,
@@ -81,6 +90,7 @@ active_days AS (                      -- active with probability: profile × wee
     WHERE (cd.churn_date IS NULL OR cd.day < cd.churn_date)
       AND draw(cd.customer_id, cd.day, 'active') < least(0.95,
               CASE WHEN isodow(cd.day) >= 5 THEN cd.p_weekend ELSE cd.p_active END     -- Fri–Sun
+              * cd.sim_activity
               * e.effect
               * CASE WHEN EXISTS (SELECT 1 FROM responses r
                                   WHERE r.customer_id = cd.customer_id
@@ -88,29 +98,32 @@ active_days AS (                      -- active with probability: profile × wee
                      THEN {response_boost} ELSE 1 END)
 ),
 purchases AS (                        -- on an active day a customer buys with probability p_buy
-    SELECT customer_id, day, tier_rank,
+    SELECT customer_id, day, tier_rank, home_store,
            round(basket * -ln(1 - draw(customer_id, day, 'amount')), 2)                  AS amount  -- exponential around the basket
     FROM active_days
     WHERE draw(customer_id, day, 'buy') < p_buy
 ),
 events AS (                           -- every event of the requested days
-    SELECT customer_id, day, tier_rank, 'visit' AS event_type, unnest(range(n_visits))::VARCHAR AS seq,
+    SELECT customer_id, day, tier_rank, home_store, 'visit' AS event_type, unnest(range(n_visits))::VARCHAR AS seq,
            NULL::DOUBLE AS amount, NULL::VARCHAR AS campaign_id
     FROM active_days
     UNION ALL
-    SELECT customer_id, day, tier_rank, 'purchase', '0', amount, NULL FROM purchases
+    SELECT customer_id, day, tier_rank, home_store, 'purchase', '0', amount, NULL FROM purchases
     UNION ALL                         -- a few purchases are half refunded the same day
-    SELECT customer_id, day, tier_rank, 'refund', '0', round(amount / 2, 2), NULL
+    SELECT customer_id, day, tier_rank, home_store, 'refund', '0', round(amount / 2, 2), NULL
     FROM purchases WHERE draw(customer_id, day, 'refund') < {refund_share}
     UNION ALL
-    SELECT customer_id, day, tier_rank, 'support', '0', NULL, NULL
+    SELECT customer_id, day, tier_rank, home_store, 'support', '0', NULL, NULL
     FROM active_days WHERE draw(customer_id, day, 'support') < {support_share}
     UNION ALL
-    SELECT cd.customer_id, cd.day, cd.tier_rank, 'campaign_contact', '0', NULL, c.campaign_id
+    SELECT cd.customer_id, cd.day, cd.tier_rank, cd.home_store, 'campaign_contact', '0', NULL, c.campaign_id
     FROM contacts c JOIN customer_days cd ON cd.customer_id = c.customer_id AND cd.day = c.start_date
     UNION ALL
-    SELECT cd.customer_id, cd.day, cd.tier_rank, 'campaign_response', '0', NULL, r.campaign_id
+    SELECT cd.customer_id, cd.day, cd.tier_rank, cd.home_store, 'campaign_response', '0', NULL, r.campaign_id
     FROM responses r JOIN customer_days cd ON cd.customer_id = r.customer_id AND cd.day = r.response_date
+),
+store_list AS (                       -- for away events: the n-th store
+    SELECT list(store_id ORDER BY store_id) AS ids, count(*) AS n FROM stores
 ),
 shaped AS (                           -- source shape: ids, timestamps, channels, tier names, broken amounts
     SELECT concat_ws('-', customer_id, strftime(day, '%Y%m%d'), event_type, coalesce(campaign_id, seq)) AS event_id,
@@ -127,8 +140,12 @@ shaped AS (                           -- source shape: ids, timestamps, channels
                 WHEN draw(customer_id, concat(day, event_type, seq), 'channel') < {web_share} + {app_share} THEN 'app'
                 ELSE 'store' END                                                            AS channel,
            [{tiers*}][tier_rank]                                                            AS tier,
-           campaign_id
-    FROM events
+           campaign_id,
+           CASE WHEN event_type = 'campaign_contact' THEN NULL                   -- ours: no store
+                WHEN draw(customer_id, concat(day, event_type, seq), 'away') < {away_share}  -- elsewhere
+                THEN ids[1 + CAST(floor(draw(customer_id, concat(day, event_type, seq), 'away_store') * n) AS INTEGER)]
+                ELSE home_store END                                                         AS store_id
+    FROM events, store_list
 )
 SELECT * FROM shaped
 UNION ALL                             -- a few events are delivered twice: same event_id, same content
