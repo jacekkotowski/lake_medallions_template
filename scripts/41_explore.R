@@ -9,5 +9,5 @@ cfg <- yaml::read_yaml(here::here("config", "config.yml"))
 app_dir <- here::here("apps", "explore")
 
 setwd(app_dir)
-cli::cli_alert_info("Serving {.path apps/explore/explore.qmd} on http://localhost:{cfg$explore$port}")
+cli::cli_alert_info("Serving {.path apps/explore/explore.qmd} on http://127.0.0.1:{cfg$explore$port}")   # not localhost: browsers may try IPv6 first
 quarto::quarto_serve("explore.qmd", port = cfg$explore$port, browse = TRUE)

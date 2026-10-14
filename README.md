@@ -92,7 +92,7 @@ flag. They are NULL, never 0, until the horizon has passed.
 | `scripts/` | `00_install.R`; one script per step (`11_bronze.R` … `41_explore.R`); `run_rebuild.R`, `run_daily.R`, `run_tests.R` |
 | `tests/testthat/` | 142 expectations, golden outputs of silver/gold/labels, a portability check and a hand-computed 3-customer fixture |
 | `dashboards/` | the crosstalk drill-down dashboard (pattern from RD_Quarto_Example): one self-contained HTML file |
-| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): click a bar to go a level down, lasso customers to compare them with the rest; measures, hierarchy and axes in config `explore:`. Run `Rscript scripts/41_explore.R` |
+| `apps/explore/` | a Shiny drill-down (Quarto dashboard + `server: shiny`, plotly): pick and order the dimensions (tier, segment, risk band, city, store...), click a bar or a trend line to go a level down, a breadcrumb to go back, lasso customers to compare them with the rest; dimensions, measures and axes in `explore:` of `config/domain.yml`. Run `Rscript scripts/41_explore.R` |
 | `docs/` | the teaching site, one page per step: Ingestion, Silver, Gold, Presentation, Adapt & grow |
 | `archive/shaper/` | archived, self-contained: Shaper (SQL-file BI server) in Docker over the same views. Works; see its README |
 | `.claude/skills/` | add-feature, adapt-to-new-domain, run-and-debug, and the two dashboard skills |

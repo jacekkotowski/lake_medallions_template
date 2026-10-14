@@ -633,3 +633,22 @@ and easy to learn.
 * **Docs fix found on the way:** `docs/21_gold.qmd` still called `gold_daily()` without its
   `entity` argument (added in ab6e8e7); `freeze: auto` had hidden the failure until the page
   re-rendered.
+
+## 2026-10-14 — Cleanup phase 7a: the explore app gets chosen dimensions, a trend and model measures
+* **What is explored moves to `config/domain.yml` `explore:`** (dimensions, derived dimensions,
+  measures, scatter axes): it names domain columns. The machinery (port, top_n, trend_members,
+  max_points) stays in `config.yml`; `cfg_load()`'s `modifyList()` merges the two blocks.
+* **The app's table is `explore_data()`**, no longer `training_table`: features left-joined to tiers,
+  labels, segments, scores, revenue and locations *when those views exist*, so every snapshot can be
+  explored (the last 30 days have no labels yet; their churn rate is NA) and model measures appear
+  once a model is trained. A dimension or measure whose columns are missing is not offered.
+* **The user picks and orders the dimensions** (a selectize input); the entity is always the last
+  level (`explore_hierarchy()`). `drill()`, `explore_points()` now take the hierarchy as an argument.
+* **Derived dimensions** are dplyr expressions in config: `risk_band` from `p_churn` (0.2 / 0.5).
+* **Trend panel** (`explore_trend()`): one measure over all snapshots for the context (dashed) and
+  its top members; clicking a line drills into that member, like a bar.
+* **Clickable breadcrumb** replaces the "Up" button: a link per depth sets `input$crumb`.
+* Checked with the test suite (`test-explore.R`: hierarchy, measure filtering, trend adds up, DuckDB
+  = R, `explore_data()` on a simulated lake), a `testServer` run of the server chunk, and once in
+  Chrome (drill by trend line, breadcrumb back to All, no console errors). Chrome reaches the app on
+  `127.0.0.1`, not `localhost` (IPv6 first); `quarto_serve` listens on IPv4 only.

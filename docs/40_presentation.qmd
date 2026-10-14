@@ -97,3 +97,26 @@ The dashboard is a file to send. To explore, run the Shiny app in `apps/explore/
 (`Rscript scripts/41_explore.R`): click bars to drill down, brush customers in a scatter, and
 compare every measure for that group with the rest. It queries DuckDB on every click, so
 customer-level rows never leave the lake.
+
+### What the app shows
+
+- **Drill by (in this order):** pick and order any of `explore.dimensions` (tier, behaviour segment,
+  churn-risk band, city, store, ...); the entity is always the last level. A dimension or measure
+  whose view is missing (no model trained yet) is simply not offered.
+- **Bars:** the chosen measure per member of the next level; click one to go down.
+- **Trend:** the measure over every snapshot for the current context (dashed) and its top
+  `trend_members` members; click a line to go down into that member.
+- **Breadcrumb:** `All > plus > Warsaw`; click any part to jump back to that depth.
+- **Scatter:** one point per entity; lasso a group to compare all measures with the rest.
+
+The table behind it is `explore_data()`: features, one row per entity and snapshot, left-joined to
+tiers, labels, segments, scores, revenue and locations when present. Measures are dplyr summaries
+in config:
+
+```{r}
+#| echo: false
+tibble(measure = names(cfg$explore$measures), dplyr = unlist(cfg$explore$measures)) |> knitr::kable()
+```
+
+A new dimension is one line in `explore.dimensions` (or `explore.derived`, like `risk_band`); a new
+measure is one line in `explore.measures`, both in `config/domain.yml`.

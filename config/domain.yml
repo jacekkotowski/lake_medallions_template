@@ -112,6 +112,29 @@ models:                    # steps 3x: data science on training_table (R/3x_*.R)
                            # everyone on the same date (campaign days): any one date differs from
                            # the pooled training window, which is not drift
 
+explore:                   # step 41, the Shiny app: Power BI-style measures in a drill context
+  dimensions:              # what the user may drill by, in the order offered; a column of the
+                           # app's table (features + the views present: tiers, segments, scores,
+                           # revenue, locations, labels) or a name in `derived`. Missing ones are
+                           # left out, so a lake without models still works.
+    [tier, segment_name, engagement_segment, risk_band, city, store_name]
+  hierarchy: [tier, engagement_segment]   # the drill path the app starts with; the entity is always last
+  derived:                 # name: a dplyr expression, a dimension made from other columns
+    risk_band: "case_when(p_churn >= 0.5 ~ '3 high', p_churn >= 0.2 ~ '2 medium', !is.na(p_churn) ~ '1 low')"
+  measures:                # name: a dplyr summary evaluated in the drill context; a measure whose
+                           # columns the table lacks is left out
+    customers:         n_distinct(customer_id, na.rm = TRUE)
+    revenue_30d:       sum(revenue_30d, na.rm = TRUE)
+    active_share:      mean(as.numeric(active_days_30d > 0), na.rm = TRUE)
+    churn_rate_30d:    mean(churned_30d, na.rm = TRUE)       # NA until 30 days have passed
+    mean_p_churn:      mean(p_churn, na.rm = TRUE)           # step 34
+    to_contact:        sum(as.integer(contact), na.rm = TRUE)
+    predicted_revenue: sum(predicted_revenue, na.rm = TRUE)  # step 33
+    revenue_at_risk:   sum(p_churn * predicted_revenue, na.rm = TRUE)
+  scatter:                 # the brushing chart: one point per entity in the drill context
+    x_axis: days_since_last_active
+    y_axis: revenue_90d    # not "y:" — YAML reads a bare y as TRUE
+
 features:                  # step 21: one row per behavioural feature in the spec file
   spec_file: config/features.csv
   groups:                  # every feature belongs to one group; this order is the catalog order

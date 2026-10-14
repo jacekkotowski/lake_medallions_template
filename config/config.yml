@@ -80,19 +80,13 @@ dashboard:
   drilldown_customers: 200   # hash-sampled customers embedded in the drilldown
   max_html_mb: 10            # render check fails above this size
 
-explore:                     # apps/explore: Shiny drill-down, like Power BI measures + a hierarchy
-  hierarchy: [tier, engagement_segment, customer_id]   # the drill path, top to bottom (the entity last)
-  measures:                  # name: a dplyr summary, evaluated in the current drill context
-    customers: n_distinct(customer_id, na.rm = TRUE)
-    revenue_7d: sum(revenue_7d, na.rm = TRUE)
-    churn_rate_30d: mean(churned_30d, na.rm = TRUE)
+explore:                     # apps/explore: the machinery; what is explored (dimensions, measures,
+                             # axes) is `explore:` in config/domain.yml, merged into this block
   port: 4321                 # scripts/41_explore.R serves the app on http://localhost:<port>
   top_n: 25                  # bars shown per level (the largest by the chosen measure)
-  scatter:                   # the brushing chart: one point per entity (domain.yml) in the drill
-                             # context; a brushed group is a set of entity ids
-    x_axis: days_since_last_active
-    y_axis: revenue_90d    # not "y:" — YAML reads a bare y as TRUE
-    max_points: 5000         # the largest by y_axis are drawn; measures still use every customer
+  trend_members: 5           # lines in the trend panel: the context plus its top members
+  scatter:
+    max_points: 5000         # the largest by y_axis are drawn; measures still use every entity
 
 engine:
   threads: null              # null = DuckDB default (all cores)

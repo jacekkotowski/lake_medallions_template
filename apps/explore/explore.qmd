@@ -6,10 +6,11 @@ server: shiny
 
 ```{r}
 #| context: setup
-# explore.qmd — Power BI-style drill-down with brushing. Click a bar to go one level down, "Up" to
-# go back. Box- or lasso-select customers in the scatter to compare that group with the rest.
-# Hierarchy, measures and scatter axes are config explore.*; drill(), explore_points() and
-# compare_selection() in R/41_explore.R run in DuckDB on every click.
+# explore.qmd — Power BI-style drill-down with brushing. Pick and order the dimensions to drill
+# by; click a bar (or a trend line) to go one level down, a breadcrumb link to jump back up. Box-
+# or lasso-select customers in the scatter to compare that group with the rest.
+# Dimensions, measures and scatter axes are explore: in config/domain.yml; drill(), explore_trend(),
+# explore_points() and compare_selection() in R/41_explore.R run in DuckDB on every click.
 # Run: Rscript scripts/41_explore.R   (or, from this folder, quarto serve explore.qmd)
 source(here::here("R", "setup.R"))
 library(shiny)
@@ -17,10 +18,12 @@ library(plotly)
 
 con <- db_connect(cfg)
 views_register(con, cfg)
-data <- tbl(con, "training_table") |> left_join(tbl(con, "tiers"), by = "tier_rank")   # tier names
-snapshots <- data |> filter(label_30d_observed == 1) |> distinct(snapshot_date) |>
-  arrange(desc(snapshot_date)) |> pull() |> as.character()   # selectInput turns Dates into numbers
-id <- cfg$entity                 # one scatter point per entity (config/domain.yml)
+data <- explore_data(con, cfg)   # features + every view present, one row per entity and snapshot
+snapshots <- data |> distinct(snapshot_date) |> arrange(desc(snapshot_date)) |> pull() |>
+  as.character()                 # selectInput turns Dates into numbers
+dims <- explore_dimensions(data, cfg)
+measures <- names(explore_measures(cfg, data))
+id <- cfg$entity                 # always the last level; one scatter point per entity
 axes <- cfg$explore$scatter
 ```
 
@@ -28,10 +31,11 @@ axes <- cfg$explore$scatter
 
 ```{r}
 selectInput("snapshot", "Snapshot date", choices = snapshots)
-selectInput("measure", "Bar length", choices = names(cfg$explore$measures))
-actionButton("up", "Up one level")
+selectInput("measure", "Measure", choices = measures)
+selectizeInput("dims", "Drill by (in this order)", choices = dims, multiple = TRUE,
+               selected = intersect(unlist(cfg$explore$hierarchy), dims))
 hr()
-textOutput("path")
+uiOutput("crumbs")
 hr()
 textOutput("brushed")
 ```
@@ -44,11 +48,18 @@ plotlyOutput("bars")
 ```
 
 ```{r}
+#| title: The measure over time — the context and its top members; click a line to drill
+plotlyOutput("trend")
+```
+
+## Row
+
+```{r}
 #| title: Customers here — box or lasso select a group, double-click to clear
 plotlyOutput("scatter")
 ```
 
-## Row
+### {.tabset}
 
 ```{r}
 #| title: All measures at this level
@@ -56,7 +67,7 @@ tableOutput("table")
 ```
 
 ```{r}
-#| title: Brushed group against the rest of this context
+#| title: Brushed group vs the rest
 tableOutput("compare")
 ```
 
@@ -64,15 +75,25 @@ tableOutput("compare")
 #| context: server
 picked <- reactiveVal(list())             # the filter context: hierarchy column -> value
 selected <- reactiveVal(NULL)             # the brushed ids, same type as the id column
-level <- reactive(drill_level(picked(), cfg))
+hierarchy <- reactive(explore_hierarchy(input$dims, cfg))
+level <- reactive(drill_level(picked(), hierarchy()))
 snap <- reactive(filter(data, snapshot_date == !!as.Date(input$snapshot)))
+at_bottom <- reactive(level() == id)
 
 result <- reactive({
-  drill(snap(), picked(), cfg) |>
+  drill(snap(), picked(), hierarchy(), cfg) |>
     slice_max(.data[[input$measure]], n = cfg$explore$top_n, with_ties = FALSE) |>
     arrange(.data[[input$measure]])
 })
-points <- reactive(explore_points(snap(), picked(), cfg))
+points <- reactive(explore_points(snap(), picked(), hierarchy(), cfg))
+trend <- reactive({
+  top <- result() |> slice_max(.data[[input$measure]], n = cfg$explore$trend_members, with_ties = FALSE)
+  explore_trend(data, picked(), hierarchy(), input$measure, top[[level()]], cfg)
+})
+
+drill_into <- function(value) {           # one level down, unless already at the entity
+  if (!at_bottom() && length(value) == 1 && value != "All") picked(c(picked(), set_names(list(value), level())))
+}
 
 output$bars <- renderPlotly({
   r <- result()
@@ -84,9 +105,21 @@ output$bars <- renderPlotly({
     event_register("plotly_click")
 })
 
+output$trend <- renderPlotly({
+  t <- trend()
+  plot_ly(source = "trend") |>
+    add_trace(data = filter(t, member != "All"), x = ~snapshot_date, y = ~value, color = ~member,
+              key = ~member, type = "scatter", mode = "lines+markers") |>
+    add_trace(data = filter(t, member == "All"), x = ~snapshot_date, y = ~value, name = "All (here)",
+              key = ~member, type = "scatter", mode = "lines",
+              line = list(color = "#333333", dash = "dash")) |>   # the context: one look at every level
+    layout(xaxis = list(title = NULL), yaxis = list(title = input$measure)) |>
+    event_register("plotly_click")
+})
+
 output$scatter <- renderPlotly({
   p <- points()
-  colour <- if (level() == id) NULL else as.character(p[[level()]])   # no legend of every id
+  colour <- if (at_bottom()) NULL else as.character(p[[level()]])   # no legend of every id
   plot_ly(x = p[[axes$x_axis]], y = p[[axes$y_axis]], color = colour, key = as.character(p[[id]]),
           type = "scatter", mode = "markers", source = "scatter") |>
     layout(dragmode = "lasso", xaxis = list(title = axes$x_axis),
@@ -100,22 +133,30 @@ output$compare <- renderTable({
   validate(need(length(selected()) > 0, "Brush customers in the scatter to compare them."))
   compare_selection(snap(), picked(), selected(), cfg)
 })
-output$path <- renderText(str_flatten(c("All", unlist(picked())), " > "))
+
+# the breadcrumb: "All > plus > loyal", each part a link back to that depth (input$crumb)
+output$crumbs <- renderUI({
+  parts <- c("All", unlist(picked()))
+  links <- map2(unname(parts), seq_along(parts), \(label, i) tags$a(href = "#", label,
+    onclick = glue("Shiny.setInputValue('crumb', {i - 1}, {{priority: 'event'}}); return false;")))
+  tags$div(tags$strong("Here: "), tagList(head(list_flatten(map(links, \(l) list(l, " > "))), -1)), tags$br(),
+           tags$small(glue("next level: {level()}")))
+})
 output$brushed <- renderText(glue("{length(selected())} customers brushed"))
 
-# priority = "event": clicking the same bar again after "Up" still fires
-observeEvent(event_data("plotly_click", source = "bars", priority = "event"), {
-  if (level() == last(unlist(cfg$explore$hierarchy))) return()   # the bottom: nothing below
-  value <- event_data("plotly_click", source = "bars")$key
-  if (length(value) == 1) picked(c(picked(), set_names(list(value), level())))
-})
+# priority = "event": clicking the same bar again after going up still fires
+observeEvent(event_data("plotly_click", source = "bars", priority = "event"),
+             drill_into(event_data("plotly_click", source = "bars")$key))
+observeEvent(event_data("plotly_click", source = "trend", priority = "event"),
+             drill_into(event_data("plotly_click", source = "trend")$key))
+observeEvent(input$crumb, picked(head(picked(), input$crumb)))
 observeEvent(event_data("plotly_selected", source = "scatter"), {
   keys <- event_data("plotly_selected", source = "scatter")$key
   p <- points()
   selected(p[[id]][as.character(p[[id]]) %in% keys])          # back to the id column's type
 })
 observeEvent(event_data("plotly_deselect", source = "scatter"), selected(NULL))
-observeEvent(list(picked(), input$snapshot), selected(NULL))  # a new context drops the brush
-observeEvent(input$up, picked(head(picked(), -1)))
+observeEvent(input$dims, picked(list()), ignoreNULL = FALSE, ignoreInit = TRUE)   # a new path starts at the top
+observeEvent(list(picked(), input$snapshot, input$dims), selected(NULL))  # a new context drops the brush
 onStop(\() DBI::dbDisconnect(con))
 ```
